@@ -99,16 +99,11 @@ class _HomePageState extends State<HomePage> {
       }
       final screenSize = MediaQuery.sizeOf(context);
       final isLandscape = screenSize.width >= screenSize.height;
-      final longEdge = switch (_quality) {
-        'low' => 960,
-        'high' => 1920,
-        _ => 1280,
-      };
-      final shortEdge = switch (_quality) {
-        'low' => 540,
-        'high' => 1080,
-        _ => 720,
-      };
+      // Keep a consistent 720p capture ceiling for every live quality
+      // preset. The preset can then change bitrate/FPS without renegotiating
+      // or restarting MediaProjection while the user is sharing.
+      const longEdge = 1280;
+      const shortEdge = 720;
       await mirror.startScreenShare(
         quality: _quality,
         width: isLandscape ? longEdge : shortEdge,
