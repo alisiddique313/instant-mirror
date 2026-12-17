@@ -14,6 +14,7 @@ class WebRtcMirrorController {
   final RTCVideoRenderer renderer = RTCVideoRenderer();
   RTCPeerConnection? _peer;
   MediaStream? _captureStream;
+  MediaStream? _remoteStream;
   StreamSubscription<Map<String, dynamic>>? _subscription;
   bool _remoteDescriptionSet = false;
   bool _started = false;
@@ -27,6 +28,35 @@ class WebRtcMirrorController {
     await renderer.initialize();
     _initialized = true;
     _subscription ??= _connection.messages.listen(_handleMessage);
+  }
+
+  Future<void> _attachRemoteVideoTrack(MediaStreamTrack track) async {
+    try {
+      // Keep one stable stream attached to the Windows renderer. Some native
+      // WebRTC implementations report a new/streamless track event while the
+      // display changes orientation; replacing srcObject with a transient
+      // event stream can leave the texture black after the track recovers.
+      var stream = _remoteStream;
+      if (stream == null) {
+        stream = await createLocalMediaStream('instant-mirror-remote');
+        _remoteStream = stream;
+      }
+      final alreadyAttached =
+          stream.getTracks().any((existing) => existing.id == track.id);
+      if (!alreadyAttached) {
+        await stream.addTrack(track);
+      }
+      // Rebind on every video-track event so the native renderer refreshes
+      // after a source-size/orientation transition.
+      renderer.srcObject = stream;
+    } catch (error, stackTrace) {
+      developer.log(
+        'Could not attach remote video track: $error',
+        name: 'InstantMirror.WebRTC',
+        error: error,
+        stackTrace: stackTrace,
+      );
+    }
   }
 
   Future<RTCPeerConnection> _createPeer() async {
@@ -47,36 +77,10 @@ class WebRtcMirrorController {
       });
     };
     peer.onTrack = (event) {
-      // Some native WebRTC builds deliver an onTrack event without the
-      // associated MediaStream in event.streams. Ignoring that event leaves
-      // the receiver's renderer permanently black even though ICE connects.
       if (event.track.kind != 'video') {
         return;
       }
-      if (event.streams.isNotEmpty) {
-        renderer.srcObject = event.streams.first;
-        return;
-      }
-
-      // Unified-Plan permits streamless tracks. Wrap the track in a local
-      // MediaStream so RTCVideoRenderer can render it on Windows.
-      unawaited(() async {
-        try {
-          final remoteStream =
-              await createLocalMediaStream('instant-mirror-remote');
-          await remoteStream.addTrack(event.track);
-          renderer.srcObject = remoteStream;
-        } catch (error, stackTrace) {
-          // Keep the receiver alive and surface the failure in debug logs.
-          // A later onTrack event may still provide a stream association.
-          developer.log(
-            'Could not attach remote video track: $error',
-            name: 'InstantMirror.WebRTC',
-            error: error,
-            stackTrace: stackTrace,
-          );
-        }
-      }());
+      unawaited(_attachRemoteVideoTrack(event.track));
     };
     peer.onConnectionState = (state) {
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
@@ -241,6 +245,8 @@ class WebRtcMirrorController {
     _peer = null;
     _remoteDescriptionSet = false;
     _queuedCandidates.clear();
+    await _remoteStream?.dispose();
+    _remoteStream = null;
     if (_initialized) { renderer.srcObject = null; }
   }
 
