@@ -74,6 +74,7 @@ class _HomePageState extends State<HomePage> {
 
   void _onMessage(Map<String, dynamic> message) {
     if (message['type'] == 'pair_accepted' && _isAndroid) {
+      if (mounted) setState(() => _connecting = false);
       _beginScreenShare();
     }
     if (message['type'] == 'pair_rejected' && mounted) {
