@@ -22,6 +22,7 @@ class _HomePageState extends State<HomePage> {
   bool _booting = true;
   bool _connecting = false;
   bool _rendererReady = false;
+  String _quality = 'balanced';
   String _status = 'Preparing local connection…';
   List<MirrorDevice> _devices = const [];
   List<MirrorDevice> _pending = const [];
@@ -93,12 +94,24 @@ class _HomePageState extends State<HomePage> {
       if (mounted) {
         setState(() => _rendererReady = true);
       }
-      await mirror.startScreenShare();
+      await mirror.startScreenShare(quality: _quality);
       if (mounted) {
         setState(() => _status = 'Screen sharing. Keep Instant Mirror open.');
       }
     } catch (error) {
       if (mounted) { setState(() => _status = 'Screen sharing was not started: $error'); }
+    }
+  }
+
+  Future<void> _changeQuality(String? value) async {
+    if (value == null) { return; }
+    setState(() => _quality = value);
+    try {
+      await _mirror?.setQuality(value);
+    } catch (error) {
+      if (mounted) {
+        setState(() => _status = 'Could not update stream quality: $error');
+      }
     }
   }
 
@@ -293,6 +306,26 @@ class _HomePageState extends State<HomePage> {
                   ),
               ],
               if (_isAndroid) ...[
+                const SizedBox(height: 18),
+                Card(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                    child: Row(
+                      children: [
+                        const Expanded(child: Text('Stream quality')),
+                        DropdownButton<String>(
+                          value: _quality,
+                          items: const [
+                            DropdownMenuItem(value: 'low', child: Text('Low data')),
+                            DropdownMenuItem(value: 'balanced', child: Text('Balanced')),
+                            DropdownMenuItem(value: 'high', child: Text('High quality')),
+                          ],
+                          onChanged: _changeQuality,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
                 const SizedBox(height: 20),
                 Text('Available PCs (${_devices.length})',
                     style: Theme.of(context).textTheme.titleMedium),
