@@ -257,7 +257,7 @@ class ConnectionService {
     final socket = _pendingSockets[id];
     final device = pendingDevices.value.where((item) => item.id == id);
     if (socket == null || device.isEmpty) { return; }
-    final trusted = [...trustedDeviceIds.value, id].toSet().toList();
+    final trusted = <String>{...trustedDeviceIds.value, id}.toList();
     trustedDeviceIds.value = trusted;
     await _preferences.setStringList('instant_mirror_trusted_devices', trusted);
     _acceptSocket(device.first, socket);
