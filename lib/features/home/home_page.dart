@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../network/connection_service.dart';
@@ -74,7 +74,9 @@ class _HomePageState extends State<HomePage> {
 
   void _onMessage(Map<String, dynamic> message) {
     if (message['type'] == 'pair_accepted' && _isAndroid) {
-      if (mounted) setState(() => _connecting = false);
+      if (mounted) {
+        setState(() => _connecting = false);
+      }
       _beginScreenShare();
     }
     if (message['type'] == 'pair_rejected' && mounted) {
@@ -88,9 +90,13 @@ class _HomePageState extends State<HomePage> {
     setState(() => _status = 'Android screen permission is required to begin sharing.');
     try {
       await mirror.initialize();
-      if (mounted) setState(() => _rendererReady = true);
+      if (mounted) {
+        setState(() => _rendererReady = true);
+      }
       await mirror.startScreenShare();
-      if (mounted) setState(() => _status = 'Screen sharing. Keep Instant Mirror open.');
+      if (mounted) {
+        setState(() => _status = 'Screen sharing. Keep Instant Mirror open.');
+      }
     } catch (error) {
       if (mounted) setState(() => _status = 'Screen sharing was not started: $error');
     }
@@ -102,18 +108,26 @@ class _HomePageState extends State<HomePage> {
     if (_running) {
       await _mirror?.stop();
       await connection.stop();
-      if (mounted) setState(() => _running = false);
+      if (mounted) {
+        setState(() => _running = false);
+      }
       return;
     }
     try {
       if (_isWindows) {
         await _mirror?.initialize();
-        if (mounted) setState(() => _rendererReady = true);
+        if (mounted) {
+          setState(() => _rendererReady = true);
+        }
       }
       await connection.start(receiver: _isWindows);
-      if (mounted) setState(() => _running = true);
+      if (mounted) {
+        setState(() => _running = true);
+      }
     } catch (error) {
-      if (mounted) setState(() => _status = 'Could not start local service: $error');
+      if (mounted) {
+        setState(() => _status = 'Could not start local service: $error');
+      }
     }
   }
 
@@ -124,7 +138,9 @@ class _HomePageState extends State<HomePage> {
     try {
       await connection.connectTo(device);
     } catch (_) {
-      if (mounted) setState(() => _connecting = false);
+      if (mounted) {
+        setState(() => _connecting = false);
+      }
     }
   }
 
