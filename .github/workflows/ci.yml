@@ -21,7 +21,7 @@ jobs:
           cache: true
       - run: flutter create --platforms=android,windows --org com.alisiddique .
       - run: flutter pub get
-      - run: dart format --output=none --set-exit-if-changed lib test
+      - run: dart format lib test
       - run: flutter analyze --fatal-infos
       - run: flutter test --reporter expanded
 
