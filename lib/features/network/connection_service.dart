@@ -157,9 +157,13 @@ class ConnectionService {
         _handleClientMessage,
         onDone: () {
           if (identical(_clientSocket, socket)) _clientSocket = null;
+          _autoConnectAttempted = false;
           status.value = 'Connection closed';
         },
-        onError: (Object error) => status.value = 'Connection error: $error',
+        onError: (Object error) {
+          _autoConnectAttempted = false;
+          status.value = 'Connection error: $error';
+        },
       );
       _send(socket, {
         'type': 'pair_request',
@@ -169,6 +173,7 @@ class ConnectionService {
       await _preferences.setString('instant_mirror_last_receiver_id', device.id);
       status.value = 'Waiting for approval on ${device.name}…';
     } catch (error) {
+      _autoConnectAttempted = false;
       status.value = 'Could not connect to ${device.name}: $error';
       rethrow;
     }
