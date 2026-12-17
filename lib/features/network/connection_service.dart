@@ -59,7 +59,7 @@ class ConnectionService {
   }
 
   Future<void> start({required bool receiver}) async {
-    if (_udp != null) return;
+    if (_udp != null) { return; }
     _receiver = receiver;
     trustedDeviceIds.value =
         _preferences.getStringList('instant_mirror_trusted_devices') ?? [];
@@ -104,12 +104,12 @@ class ConnectionService {
   }
 
   void _onDatagram(RawSocketEvent event) {
-    if (event != RawSocketEvent.read) return;
+    if (event != RawSocketEvent.read) { return; }
     final packet = _udp?.receive();
-    if (packet == null) return;
+    if (packet == null) { return; }
     try {
       final data = jsonDecode(utf8.decode(packet.data)) as Map<String, dynamic>;
-      if (data['protocol'] != protocol || data['deviceId'] == deviceId) return;
+      if (data['protocol'] != protocol || data['deviceId'] == deviceId) { return; }
       if (_receiver && data['type'] == 'discover') {
         final reply = jsonEncode({
           'protocol': protocol,
@@ -156,7 +156,7 @@ class ConnectionService {
       socket.listen(
         _handleClientMessage,
         onDone: () {
-          if (identical(_clientSocket, socket)) _clientSocket = null;
+          if (identical(_clientSocket, socket)) { _clientSocket = null; }
           _autoConnectAttempted = false;
           status.value = 'Connection closed';
         },
@@ -181,7 +181,7 @@ class ConnectionService {
 
   void _handleClientMessage(dynamic raw) {
     final data = _decode(raw);
-    if (data == null) return;
+    if (data == null) { return; }
     if (data['type'] == 'pair_accepted') {
       status.value = 'Paired with Windows PC. Starting WebRTC session…';
       _messages.add(data);
@@ -213,7 +213,7 @@ class ConnectionService {
 
   void _handleReceiverMessage(WebSocket socket, dynamic raw, String remoteAddress) {
     final data = _decode(raw);
-    if (data == null) return;
+    if (data == null) { return; }
     if (data['type'] == 'pair_request') {
       final id = data['deviceId'] as String?;
       if (id == null || id.isEmpty) {
@@ -256,7 +256,7 @@ class ConnectionService {
   Future<void> approveDevice(String id) async {
     final socket = _pendingSockets[id];
     final device = pendingDevices.value.where((item) => item.id == id);
-    if (socket == null || device.isEmpty) return;
+    if (socket == null || device.isEmpty) { return; }
     final trusted = [...trustedDeviceIds.value, id].toSet().toList();
     trustedDeviceIds.value = trusted;
     await _preferences.setStringList('instant_mirror_trusted_devices', trusted);
@@ -291,7 +291,7 @@ class ConnectionService {
       }
     } else {
       final socket = _clientSocket;
-      if (socket != null) _send(socket, message);
+      if (socket != null) { _send(socket, message); }
     }
   }
 
@@ -341,7 +341,7 @@ class ConnectionService {
   }
 
   Future<void> dispose() async {
-    if (_disposed) return;
+    if (_disposed) { return; }
     _disposed = true;
     await stop();
     await _messages.close();
