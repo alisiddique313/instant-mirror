@@ -45,7 +45,7 @@ class _HomePageState extends State<HomePage> {
       connection.trustedDeviceIds.addListener(_refresh);
       connection.status.addListener(_refresh);
       _events = connection.messages.listen(_onMessage);
-      if (!mounted) return;
+      if (!mounted) { return; }
       setState(() {
         _connection = connection;
         _mirror = mirror;
@@ -53,7 +53,7 @@ class _HomePageState extends State<HomePage> {
         _status = 'Ready. Start the receiver or search for a PC.';
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted) { return; }
       setState(() {
         _booting = false;
         _status = 'Initialization failed: $error';
@@ -63,7 +63,7 @@ class _HomePageState extends State<HomePage> {
 
   void _refresh() {
     final connection = _connection;
-    if (!mounted || connection == null) return;
+    if (!mounted || connection == null) { return; }
     setState(() {
       _devices = connection.devices.value;
       _pending = connection.pendingDevices.value;
@@ -86,7 +86,7 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _beginScreenShare() async {
     final mirror = _mirror;
-    if (mirror == null || !mounted) return;
+    if (mirror == null || !mounted) { return; }
     setState(() => _status = 'Android screen permission is required to begin sharing.');
     try {
       await mirror.initialize();
@@ -98,13 +98,13 @@ class _HomePageState extends State<HomePage> {
         setState(() => _status = 'Screen sharing. Keep Instant Mirror open.');
       }
     } catch (error) {
-      if (mounted) setState(() => _status = 'Screen sharing was not started: $error');
+      if (mounted) { setState(() => _status = 'Screen sharing was not started: $error'); }
     }
   }
 
   Future<void> _toggle() async {
     final connection = _connection;
-    if (connection == null) return;
+    if (connection == null) { return; }
     if (_running) {
       await _mirror?.stop();
       await connection.stop();
@@ -133,7 +133,7 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _connect(MirrorDevice device) async {
     final connection = _connection;
-    if (connection == null) return;
+    if (connection == null) { return; }
     setState(() => _connecting = true);
     try {
       await connection.connectTo(device);
