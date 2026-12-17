@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:window_manager/window_manager.dart';
 
 import '../network/connection_service.dart';
 import '../streaming/webrtc_mirror_controller.dart';
@@ -27,6 +28,8 @@ class _HomePageState extends State<HomePage> {
   List<MirrorDevice> _devices = const [];
   List<MirrorDevice> _pending = const [];
   List<String> _trusted = const [];
+
+  bool _windowMaximized = false;
 
   bool get _isWindows => Platform.isWindows;
   bool get _isAndroid => Platform.isAndroid;
@@ -184,22 +187,72 @@ class _HomePageState extends State<HomePage> {
     super.dispose();
   }
 
+  Widget _windowButton(IconData icon, String tooltip, VoidCallback onPressed,
+      {bool close = false}) {
+    return Tooltip(
+      message: tooltip,
+      child: SizedBox(
+        width: 44,
+        height: 44,
+        child: IconButton(
+          padding: EdgeInsets.zero,
+          iconSize: 16,
+          onPressed: onPressed,
+          style: IconButton.styleFrom(
+            shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
+            foregroundColor: close ? Colors.white : Colors.white70,
+          ),
+          icon: Icon(icon),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final role = _isWindows ? 'Windows receiver' : _isAndroid ? 'Android sender' : 'Unsupported platform';
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Instant Mirror', style: TextStyle(fontWeight: FontWeight.w700)),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 16),
-            child: Icon(
-              _running ? Icons.wifi_tethering : Icons.wifi_tethering_off,
-              color: _running ? Colors.greenAccent : Colors.white54,
+      appBar: _isWindows
+          ? PreferredSize(
+              preferredSize: const Size.fromHeight(44),
+              child: GestureDetector(
+                onPanStart: (_) => windowManager.startDragging(),
+                child: Container(
+                  height: 44,
+                  color: const Color(0xFF11131B),
+                  padding: const EdgeInsets.only(left: 16),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.screen_share_rounded, size: 18, color: Color(0xFF9B8CFF)),
+                      const SizedBox(width: 9),
+                      const Expanded(child: Text('Instant Mirror', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13))),
+                      Icon(_running ? Icons.wifi_tethering : Icons.wifi_tethering_off,
+                          size: 17, color: _running ? Colors.greenAccent : Colors.white54),
+                      const SizedBox(width: 12),
+                      _windowButton(Icons.minimize, 'Minimize', () => windowManager.minimize()),
+                      _windowButton(_windowMaximized ? Icons.filter_none : Icons.crop_square,
+                        _windowMaximized ? 'Restore' : 'Maximize', () async {
+                          final maximized = await windowManager.isMaximized();
+                          if (maximized) { await windowManager.unmaximize(); }
+                          else { await windowManager.maximize(); }
+                          if (mounted) setState(() => _windowMaximized = !maximized);
+                        }),
+                      _windowButton(Icons.close, 'Close', () => windowManager.close(), close: true),
+                    ],
+                  ),
+                ),
+              ),
+            )
+          : AppBar(
+              title: const Text('Instant Mirror', style: TextStyle(fontWeight: FontWeight.w700)),
+              actions: [
+                Padding(
+                  padding: const EdgeInsets.only(right: 16),
+                  child: Icon(_running ? Icons.wifi_tethering : Icons.wifi_tethering_off,
+                      color: _running ? Colors.greenAccent : Colors.white54),
+                ),
+              ],
             ),
-          ),
-        ],
-      ),
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 760),
@@ -292,7 +345,8 @@ class _HomePageState extends State<HomePage> {
                     )),
                 if (_mirror != null && _rendererReady)
                   Container(
-                    height: 360,
+                    width: double.infinity,
+                    height: MediaQuery.sizeOf(context).height - 220,
                     margin: const EdgeInsets.only(top: 16),
                     decoration: BoxDecoration(
                       color: Colors.black,
