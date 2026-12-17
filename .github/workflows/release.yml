@@ -18,6 +18,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.next-version.outputs.version }}
+      semver: ${{ steps.next-version.outputs.semver }}
+      build_number: ${{ steps.next-version.outputs.build_number }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,10 +38,16 @@ jobs:
             patch=$((patch + 1))
             next_version="v${major}.${minor}.${patch}"
           fi
+          semver="${next_version#v}"
+          IFS='.' read -r major minor patch <<< "$semver"
+          build_number=$((major * 1000000 + minor * 1000 + patch))
           echo "version=$next_version" >> "$GITHUB_OUTPUT"
-          echo "Next release: $next_version"
+          echo "semver=$semver" >> "$GITHUB_OUTPUT"
+          echo "build_number=$build_number" >> "$GITHUB_OUTPUT"
+          echo "Next release: $next_version (build $build_number)"
 
   android:
+    needs: [version]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -51,7 +59,8 @@ jobs:
       - run: flutter pub get
       - run: python scripts/prepare_android.py
       - run: python scripts/prepare_branding.py
-      - run: flutter build apk --release
+      - name: Build versioned Android APK
+        run: flutter build apk --release --build-name "${{ needs.version.outputs.semver }}" --build-number "${{ needs.version.outputs.build_number }}"
       - name: Prepare Android release asset
         run: cp build/app/outputs/flutter-apk/app-release.apk Instant-Mirror.apk
       - uses: actions/upload-artifact@v4
@@ -72,7 +81,8 @@ jobs:
       - run: flutter create --platforms=android,windows --org com.alisiddique .
       - run: flutter pub get
       - run: python scripts/prepare_branding.py
-      - run: flutter build windows --release
+      - name: Build versioned Windows app
+        run: flutter build windows --release --build-name "${{ needs.version.outputs.semver }}" --build-number "${{ needs.version.outputs.build_number }}"
       - name: Install Inno Setup
         run: choco install innosetup --no-progress -y
       - name: Build Windows installer
