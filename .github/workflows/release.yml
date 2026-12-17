@@ -60,6 +60,7 @@ jobs:
           if-no-files-found: error
 
   windows:
+    needs: [version]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -70,12 +71,17 @@ jobs:
       - run: flutter create --platforms=android,windows --org com.alisiddique .
       - run: flutter pub get
       - run: flutter build windows --release
-      - shell: pwsh
-        run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath Instant-Mirror-Windows.zip
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          & "$env:ProgramFiles(x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=\${{ needs.version.outputs.version }}" installer\InstantMirror.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
           name: windows-release
-          path: Instant-Mirror-Windows.zip
+          path: release-output/Instant-Mirror-Setup.exe
           if-no-files-found: error
 
   publish:
@@ -110,4 +116,4 @@ jobs:
           generate_release_notes: true
           files: |
             release-assets/Instant-Mirror.apk
-            release-assets/Instant-Mirror-Windows.zip
+            release-assets/Instant-Mirror-Setup.exe
