@@ -14,11 +14,15 @@ class WebRtcMirrorController {
   StreamSubscription<Map<String, dynamic>>? _subscription;
   bool _remoteDescriptionSet = false;
   bool _started = false;
+  bool _initialized = false;
+  final List<RTCIceCandidate> _queuedCandidates = [];
 
   bool get isRunning => _started;
 
   Future<void> initialize() async {
+    if (_initialized) return;
     await renderer.initialize();
+    _initialized = true;
     _subscription ??= _connection.messages.listen(_handleMessage);
   }
 
@@ -90,6 +94,7 @@ class WebRtcMirrorController {
         ),
       );
       _remoteDescriptionSet = true;
+      await _flushCandidates(peer);
       final answer = await peer.createAnswer();
       await peer.setLocalDescription(answer);
       _connection.send({
@@ -107,19 +112,29 @@ class WebRtcMirrorController {
         ),
       );
       _remoteDescriptionSet = true;
-    } else if (type == 'ice_candidate' && _remoteDescriptionSet) {
-      final peer = _peer;
-      if (peer == null) return;
-      await peer.addCandidate(
-        RTCIceCandidate(
-          message['candidate'] as String?,
-          message['sdpMid'] as String?,
-          message['sdpMLineIndex'] as int?,
-        ),
+      await _flushCandidates(peer);
+    } else if (type == 'ice_candidate') {
+      final candidate = RTCIceCandidate(
+        message['candidate'] as String?,
+        message['sdpMid'] as String?,
+        message['sdpMLineIndex'] as int?,
       );
+      final peer = _peer;
+      if (peer == null || !_remoteDescriptionSet) {
+        _queuedCandidates.add(candidate);
+      } else {
+        await peer.addCandidate(candidate);
+      }
     } else if (type == 'stop_stream') {
       await stop();
     }
+  }
+
+  Future<void> _flushCandidates(RTCPeerConnection peer) async {
+    for (final candidate in _queuedCandidates) {
+      await peer.addCandidate(candidate);
+    }
+    _queuedCandidates.clear();
   }
 
   Future<void> stop() async {
@@ -132,6 +147,7 @@ class WebRtcMirrorController {
     await _peer?.close();
     _peer = null;
     _remoteDescriptionSet = false;
+    _queuedCandidates.clear();
     renderer.srcObject = null;
   }
 
@@ -140,6 +156,7 @@ class WebRtcMirrorController {
     await stop();
     await _subscription?.cancel();
     _subscription = null;
-    await renderer.dispose();
+    if (_initialized) await renderer.dispose();
+    _initialized = false;
   }
 }
