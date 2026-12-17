@@ -56,3 +56,8 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze --fatal-infos
       - run: flutter build windows --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: instant-mirror-windows-build
+          path: build/windows/x64/runner/Release/**
+          if-no-files-found: error
