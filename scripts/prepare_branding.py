@@ -63,6 +63,7 @@ def main() -> None:
 
     # Flutter's Windows runner uses this ICO for the executable and taskbar.
     icon_path = root / "windows/runner/resources/app_icon.ico"
+    icon_path.parent.mkdir(parents=True, exist_ok=True)
     if icon_path.parent.exists():
         png = png_bytes(256)
         header = struct.pack("<HHH", 0, 1, 1)
@@ -72,7 +73,7 @@ def main() -> None:
         # Explicitly bind the generated Windows runner to our custom icon.
         runner_rc = root / "windows/runner/Runner.rc"
         if runner_rc.exists():
-            resource_line = r'IDI_APP_ICON ICON "resources\app_icon.ico"'
+            resource_line = r'IDI_APP_ICON ICON "resources\\app_icon.ico"'
             rc_content = runner_rc.read_text(encoding="utf-8")
             if "IDI_APP_ICON" in rc_content:
                 rc_content = re.sub(
