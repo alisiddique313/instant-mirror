@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
 import '../network/connection_service.dart';
@@ -63,6 +65,14 @@ class WebRtcMirrorController {
   }
 
   Future<void> startScreenShare() async {
+    if (Platform.isAndroid) {
+      final permissionGranted = await Helper.requestCapturePermission();
+      if (permissionGranted != true) {
+        throw StateError('Android screen-capture permission was not granted.');
+      }
+      await const MethodChannel('instant_mirror/screen_capture')
+          .invokeMethod<void>('start');
+    }
     final peer = await _createPeer();
     _captureStream = await navigator.mediaDevices.getDisplayMedia({
       'video': true,
@@ -144,6 +154,14 @@ class WebRtcMirrorController {
     }
     await _captureStream?.dispose();
     _captureStream = null;
+    if (Platform.isAndroid) {
+      try {
+        await const MethodChannel('instant_mirror/screen_capture')
+            .invokeMethod<void>('stop');
+      } on PlatformException {
+        // The capture service may already have stopped with the OS projection.
+      }
+    }
     await _peer?.close();
     _peer = null;
     _remoteDescriptionSet = false;
