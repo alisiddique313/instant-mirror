@@ -112,16 +112,19 @@ class WebRtcMirrorController {
             ..maxBitrate = 1200000
             ..maxFramerate = 15
             ..scaleResolutionDownBy = 2.0;
+          break;
         case 'high':
           encoding
             ..maxBitrate = 8000000
             ..maxFramerate = 30
             ..scaleResolutionDownBy = 1.0;
+          break;
         default:
           encoding
             ..maxBitrate = 3500000
             ..maxFramerate = 24
             ..scaleResolutionDownBy = 1.0;
+          break;
       }
       parameters.encodings = encodings;
       await sender.setParameters(parameters);
