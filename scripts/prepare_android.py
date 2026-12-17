@@ -1,4 +1,5 @@
 from pathlib import Path
+import re
 import shutil
 
 manifest = Path("android/app/src/main/AndroidManifest.xml")
@@ -40,6 +41,42 @@ service_declaration = (
 )
 if "ScreenCaptureService" not in text:
     text = text.replace("</application>", f"{service_declaration}\n    </application>")
+
+# Keep the Flutter activity alive during display rotation. Recreating the
+# activity can detach MediaProjection/WebRTC capture and leave the Windows
+# receiver with a permanently black renderer after switching orientation.
+activity_pattern = re.compile(
+    r'<activity\\b(?=[^>]*android:name="[^"]*MainActivity")[^>]*>',
+    re.DOTALL,
+)
+activity_match = activity_pattern.search(text)
+if activity_match is None:
+    raise SystemExit("Could not find the Android MainActivity declaration")
+
+activity_tag = activity_match.group(0)
+required_config_changes = [
+    "orientation",
+    "keyboardHidden",
+    "screenSize",
+    "smallestScreenSize",
+    "screenLayout",
+    "uiMode",
+    "density",
+    "locale",
+    "layoutDirection",
+    "fontScale",
+]
+config_match = re.search(r'android:configChanges="([^"]*)"', activity_tag)
+if config_match:
+    existing = config_match.group(1).split("|")
+    merged = list(dict.fromkeys(existing + required_config_changes))
+    new_config = "|".join(merged)
+    updated_tag = activity_tag[:config_match.start(1)] + new_config + activity_tag[config_match.end(1):]
+else:
+    new_config = "|".join(required_config_changes)
+    updated_tag = activity_tag[:-1] + f' android:configChanges="{new_config}">'
+
+text = text[:activity_match.start()] + updated_tag + text[activity_match.end():]
 manifest.write_text(text, encoding="utf-8")
 
 package_dir = Path("android/app/src/main/kotlin/com/alisiddique/instant_mirror")
