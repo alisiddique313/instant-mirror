@@ -2,19 +2,20 @@
 
 ## Components
 
-- Flutter UI: shared Android sender and Windows receiver shell.
-- Discovery: UDP broadcast probe/reply on port 47831. Android sends a probe; Windows replies with its local address (the datagram source) and reserved signaling port 47832.
-- Signaling: reserved TCP/WebSocket port 47832; not implemented in this bootstrap.
-- Capture: Android MediaProjection, initiated only after the user accepts the operating-system capture prompt.
-- Media: WebRTC peer connection (DTLS-SRTP media encryption) for low-latency audio/video; integration remains to be implemented.
-- Trust: persistent device identity and receiver-side approval state; pairing remains to be implemented.
+- Flutter UI: shared Android sender and Windows receiver interface.
+- Discovery: UDP broadcast probe/reply on port 47831. The phone sends a probe; Windows replies with its device ID, hostname, and TCP signaling port. The reply's source address is the receiver's current LAN address.
+- Pairing/signaling: WebSocket server on Windows at TCP port 47832. A first-time phone is placed in a Windows approval queue. Approved phone IDs are persisted using shared preferences.
+- Automatic reconnect: Android persists the last receiver ID. When that receiver is rediscovered, the app reconnects; Windows accepts the request only if the phone ID remains trusted.
+- Capture: Android's MediaProjection consent is requested through flutter_webrtc. A native foreground service is started after consent, then the capture stream is created.
+- Media: WebRTC offer/answer and ICE candidates are exchanged over the local WebSocket. Media uses WebRTC DTLS-SRTP encryption. No STUN/TURN relay is configured; peers must be reachable directly on the LAN.
 
 ## Network behavior
 
-No cloud relay or internet service is required for same-LAN operation. mDNS may be added as an additional discovery mechanism; UDP broadcast is the initial discovery path and may be filtered by some hotspot implementations.
+No internet connection or cloud relay is required after both devices are connected to the same LAN. UDP broadcast is the current discovery method. Some hotspots, guest networks, VPNs, and Wi-Fi client-isolation configurations block broadcast or peer-to-peer traffic.
 
 ## Platform notes
 
-- Android sender: MediaProjection permission and foreground capture service are required by Android.
-- Windows receiver: allow the app through Windows Defender Firewall on Private networks. Do not expose receiver ports to Public networks.
-- Hotspot: phone and PC must be clients on the same network and client isolation must be disabled.
+- Android sender: Android's system MediaProjection consent dialog is mandatory. A foreground service displays an ongoing screen-sharing notification.
+- Windows receiver: allow the app through Windows Defender Firewall on Private networks for UDP 47831 and TCP 47832. Do not expose receiver ports on Public networks.
+- Hotspot: the phone and PC must be clients on the same network and client isolation must be disabled.
+- Current signaling uses plain WebSocket on the local network. Do not use it on untrusted networks until cryptographic device authentication and encrypted signaling are implemented.
