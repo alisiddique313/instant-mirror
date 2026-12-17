@@ -8,6 +8,7 @@
 - Automatic reconnect: Android persists the last receiver ID. When that receiver is rediscovered, the app reconnects; Windows accepts the request only if the phone ID remains trusted.
 - Capture: Android's MediaProjection consent is requested through flutter_webrtc. A native foreground service is started after consent, then the capture stream is created.
 - Media: WebRTC offer/answer and ICE candidates are exchanged over the local WebSocket. Media uses WebRTC DTLS-SRTP encryption. No STUN/TURN relay is configured; peers must be reachable directly on the LAN.
+- Quality: Android presets adjust the outgoing WebRTC video sender's maximum bitrate, frame rate, and resolution down-scaling.
 
 ## Network behavior
 
@@ -16,6 +17,6 @@ No internet connection or cloud relay is required after both devices are connect
 ## Platform notes
 
 - Android sender: Android's system MediaProjection consent dialog is mandatory. A foreground service displays an ongoing screen-sharing notification.
-- Windows receiver: allow the app through Windows Defender Firewall on Private networks for UDP 47831 and TCP 47832. Do not expose receiver ports on Public networks.
+- Windows receiver: allow the app through Windows Defender Firewall on Private networks for UDP 47831, TCP 47832, and the app's dynamically allocated UDP media ports. Do not expose receiver ports on Public networks.
 - Hotspot: the phone and PC must be clients on the same network and client isolation must be disabled.
 - Current signaling uses plain WebSocket on the local network. Do not use it on untrusted networks until cryptographic device authentication and encrypted signaling are implemented.
