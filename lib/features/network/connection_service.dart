@@ -47,6 +47,7 @@ class ConnectionService {
   Timer? _probeTimer;
   bool _receiver = false;
   bool _disposed = false;
+  bool _autoConnectAttempted = false;
   String get deviceName => Platform.localHostname;
 
   static Future<ConnectionService> create() async {
@@ -130,6 +131,11 @@ class ConnectionService {
           ..add(device);
         devices.value = updated;
         status.value = 'Found ${updated.length} Windows receiver(s)';
+        final lastReceiver = _preferences.getString('instant_mirror_last_receiver_id');
+        if (lastReceiver == device.id && !_autoConnectAttempted && _clientSocket == null) {
+          _autoConnectAttempted = true;
+          unawaited(connectTo(device));
+        }
       }
     } on FormatException {
       // Ignore unrelated LAN broadcast packets.
@@ -149,7 +155,10 @@ class ConnectionService {
       _clientSocket = socket;
       socket.listen(
         _handleClientMessage,
-        onDone: () => status.value = 'Connection closed',
+        onDone: () {
+          if (identical(_clientSocket, socket)) _clientSocket = null;
+          status.value = 'Connection closed';
+        },
         onError: (Object error) => status.value = 'Connection error: $error',
       );
       _send(socket, {
@@ -157,6 +166,7 @@ class ConnectionService {
         'deviceId': deviceId,
         'name': deviceName,
       });
+      await _preferences.setString('instant_mirror_last_receiver_id', device.id);
       status.value = 'Waiting for approval on ${device.name}…';
     } catch (error) {
       status.value = 'Could not connect to ${device.name}: $error';
@@ -168,9 +178,10 @@ class ConnectionService {
     final data = _decode(raw);
     if (data == null) return;
     if (data['type'] == 'pair_accepted') {
-      status.value = 'Paired with Windows PC. Starting secure WebRTC session…';
+      status.value = 'Paired with Windows PC. Starting WebRTC session…';
     } else if (data['type'] == 'pair_rejected') {
       status.value = 'Connection request was declined on the PC.';
+      _messages.add(data);
       disconnectClient();
     } else {
       _messages.add(data);
@@ -318,6 +329,7 @@ class ConnectionService {
     await disconnectClient();
     devices.value = [];
     pendingDevices.value = [];
+    _autoConnectAttempted = false;
     status.value = 'Stopped';
   }
 
