@@ -97,7 +97,23 @@ class _HomePageState extends State<HomePage> {
       if (mounted) {
         setState(() => _rendererReady = true);
       }
-      await mirror.startScreenShare(quality: _quality);
+      final screenSize = MediaQuery.sizeOf(context);
+      final isLandscape = screenSize.width >= screenSize.height;
+      final longEdge = switch (_quality) {
+        'low' => 960,
+        'high' => 1920,
+        _ => 1280,
+      };
+      final shortEdge = switch (_quality) {
+        'low' => 540,
+        'high' => 1080,
+        _ => 720,
+      };
+      await mirror.startScreenShare(
+        quality: _quality,
+        width: isLandscape ? longEdge : shortEdge,
+        height: isLandscape ? shortEdge : longEdge,
+      );
       if (mounted) {
         setState(() => _status = 'Screen sharing. Keep Instant Mirror open.');
       }
