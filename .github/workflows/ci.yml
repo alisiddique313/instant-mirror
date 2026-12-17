@@ -23,7 +23,7 @@ jobs:
       - run: flutter pub get
       - run: python scripts/prepare_android.py
       - run: dart format lib test
-      - run: flutter analyze --fatal-warnings
+      - run: flutter analyze --fatal-infos
       - run: flutter test --reporter expanded
 
   android-apk:
@@ -54,5 +54,5 @@ jobs:
           cache: true
       - run: flutter create --platforms=android,windows --org com.alisiddique .
       - run: flutter pub get
-      - run: flutter analyze --fatal-warnings
+      - run: flutter analyze --fatal-infos
       - run: flutter build windows --release
