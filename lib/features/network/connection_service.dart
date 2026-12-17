@@ -179,6 +179,7 @@ class ConnectionService {
     if (data == null) return;
     if (data['type'] == 'pair_accepted') {
       status.value = 'Paired with Windows PC. Starting WebRTC session…';
+      _messages.add(data);
     } else if (data['type'] == 'pair_rejected') {
       status.value = 'Connection request was declined on the PC.';
       _messages.add(data);
@@ -196,15 +197,16 @@ class ConnectionService {
         ..close();
       return;
     }
+    final remoteAddress = request.connectionInfo?.remoteAddress.address ?? 'Local network';
     final socket = await WebSocketTransformer.upgrade(request);
     socket.listen(
-      (raw) => _handleReceiverMessage(socket, raw),
+      (raw) => _handleReceiverMessage(socket, raw, remoteAddress),
       onDone: () => _removeSocket(socket),
       onError: (Object _) => _removeSocket(socket),
     );
   }
 
-  void _handleReceiverMessage(WebSocket socket, dynamic raw) {
+  void _handleReceiverMessage(WebSocket socket, dynamic raw, String remoteAddress) {
     final data = _decode(raw);
     if (data == null) return;
     if (data['type'] == 'pair_request') {
@@ -216,7 +218,7 @@ class ConnectionService {
       final device = MirrorDevice(
         id: id,
         name: data['name'] as String? ?? 'Android device',
-        address: socket.closeCode?.toString() ?? 'Local network',
+        address: remoteAddress,
         port: signalingPort,
       );
       if (trustedDeviceIds.value.contains(id)) {
