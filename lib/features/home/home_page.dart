@@ -208,6 +208,117 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  Widget _buildWindowsMirrorSurface() {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Container(
+          color: Colors.black,
+          alignment: Alignment.center,
+          child: _mirror != null && _rendererReady
+              ? RTCVideoView(
+                  _mirror!.renderer,
+                  objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
+                )
+              : const Text(
+                  'Waiting for your phone to connect…',
+                  style: TextStyle(color: Colors.white38, fontSize: 16),
+                ),
+        ),
+        Positioned(
+          top: 16,
+          left: 16,
+          child: SizedBox(
+            width: 340,
+            child: Card(
+              color: const Color(0xE8171A26),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('New connection requests (${_pending.length})',
+                        style: const TextStyle(fontWeight: FontWeight.bold)),
+                    if (_pending.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 8),
+                        child: Text('New phones will appear here for approval.',
+                            style: TextStyle(color: Colors.white54, fontSize: 12)),
+                      ),
+                    ..._pending.map((device) => ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          leading: const Icon(Icons.phone_android),
+                          title: Text(device.name),
+                          trailing: Wrap(
+                            spacing: 0,
+                            children: [
+                              IconButton(
+                                tooltip: 'Approve device',
+                                onPressed: () => _approve(device.id),
+                                icon: const Icon(Icons.check_circle, color: Colors.greenAccent),
+                              ),
+                              IconButton(
+                                tooltip: 'Reject device',
+                                onPressed: () => _reject(device.id),
+                                icon: const Icon(Icons.cancel, color: Colors.redAccent),
+                              ),
+                            ],
+                          ),
+                        )),
+                    const Divider(height: 16),
+                    Text('Trusted devices (${_trusted.length})',
+                        style: const TextStyle(fontWeight: FontWeight.bold)),
+                    ..._trusted.map((id) => ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          leading: const Icon(Icons.verified_user_outlined),
+                          title: Text('Device ${id.substring(0, id.length > 8 ? 8 : id.length)}'),
+                          trailing: IconButton(
+                            tooltip: 'Revoke trust',
+                            onPressed: () => _revoke(id),
+                            icon: const Icon(Icons.delete_outline),
+                          ),
+                        )),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+        Positioned(
+          left: 16,
+          right: 16,
+          bottom: 16,
+          child: Row(
+            children: [
+              Expanded(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    color: const Color(0xCC171A26),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    child: Text(_booting ? 'Initializing…' : _status,
+                        style: const TextStyle(color: Colors.white70)),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              FilledButton.icon(
+                onPressed: _booting ? null : _toggle,
+                icon: Icon(_running ? Icons.stop : Icons.play_arrow),
+                label: Text(_running ? 'Stop receiver' : 'Start receiver'),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final role = _isWindows ? 'Windows receiver' : _isAndroid ? 'Android sender' : 'Unsupported platform';
@@ -253,7 +364,9 @@ class _HomePageState extends State<HomePage> {
                 ),
               ],
             ),
-      body: Center(
+      body: _isWindows
+          ? _buildWindowsMirrorSurface()
+          : Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 760),
           child: ListView(
