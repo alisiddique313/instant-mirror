@@ -91,13 +91,14 @@ class _HomePageState extends State<HomePage> {
   Future<void> _beginScreenShare() async {
     final mirror = _mirror;
     if (mirror == null || !mounted) { return; }
+    // Read layout information before the first async gap; BuildContext must
+    // not be accessed after awaiting initialization.
+    final screenSize = MediaQuery.sizeOf(context);
     setState(() => _status = 'Android screen permission is required to begin sharing.');
     try {
       await mirror.initialize();
-      if (mounted) {
-        setState(() => _rendererReady = true);
-      }
-      final screenSize = MediaQuery.sizeOf(context);
+      if (!mounted) { return; }
+      setState(() => _rendererReady = true);
       final isLandscape = screenSize.width >= screenSize.height;
       // Keep a consistent 720p capture ceiling for every live quality
       // preset. The preset can then change bitrate/FPS without renegotiating
