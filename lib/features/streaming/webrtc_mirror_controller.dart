@@ -64,7 +64,7 @@ class WebRtcMirrorController {
     return peer;
   }
 
-  Future<void> startScreenShare() async {
+  Future<void> startScreenShare({String quality = 'balanced'}) async {
     if (Platform.isAndroid) {
       final permissionGranted = await Helper.requestCapturePermission();
       if (permissionGranted != true) {
@@ -81,6 +81,7 @@ class WebRtcMirrorController {
     for (final track in _captureStream!.getTracks()) {
       await peer.addTrack(track, _captureStream!);
     }
+    await setQuality(quality);
     final offer = await peer.createOffer({
       'offerToReceiveAudio': false,
       'offerToReceiveVideo': false,
@@ -91,6 +92,40 @@ class WebRtcMirrorController {
       'sdp': offer.sdp,
       'sdpType': offer.type,
     });
+  }
+
+  Future<void> setQuality(String quality) async {
+    final peer = _peer;
+    if (peer == null) return;
+
+    final senders = await peer.getSenders();
+    for (final sender in senders) {
+      if (sender.track?.kind != 'video') continue;
+      final parameters = sender.parameters;
+      final encodings = parameters.encodings;
+      if (encodings == null || encodings.isEmpty) continue;
+
+      final encoding = encodings.first;
+      switch (quality) {
+        case 'low':
+          encoding
+            ..maxBitrate = 1200000
+            ..maxFramerate = 15
+            ..scaleResolutionDownBy = 2.0;
+        case 'high':
+          encoding
+            ..maxBitrate = 8000000
+            ..maxFramerate = 30
+            ..scaleResolutionDownBy = 1.0;
+        default:
+          encoding
+            ..maxBitrate = 3500000
+            ..maxFramerate = 24
+            ..scaleResolutionDownBy = 1.0;
+      }
+      parameters.encodings = encodings;
+      await sender.setParameters(parameters);
+    }
   }
 
   Future<void> _handleMessage(Map<String, dynamic> message) async {
