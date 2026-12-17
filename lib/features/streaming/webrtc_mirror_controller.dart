@@ -22,7 +22,7 @@ class WebRtcMirrorController {
   bool get isRunning => _started;
 
   Future<void> initialize() async {
-    if (_initialized) return;
+    if (_initialized) { return; }
     await renderer.initialize();
     _initialized = true;
     _subscription ??= _connection.messages.listen(_handleMessage);
@@ -30,14 +30,14 @@ class WebRtcMirrorController {
 
   Future<RTCPeerConnection> _createPeer() async {
     final existing = _peer;
-    if (existing != null) return existing;
+    if (existing != null) { return existing; }
 
     final peer = await createPeerConnection({
       'iceServers': <Map<String, dynamic>>[],
       'sdpSemantics': 'unified-plan',
     });
     peer.onIceCandidate = (candidate) {
-      if (candidate.candidate == null) return;
+      if (candidate.candidate == null) { return; }
       _connection.send({
         'type': 'ice_candidate',
         'candidate': candidate.candidate,
@@ -114,7 +114,7 @@ class WebRtcMirrorController {
       });
     } else if (type == 'answer') {
       final peer = _peer;
-      if (peer == null) return;
+      if (peer == null) { return; }
       await peer.setRemoteDescription(
         RTCSessionDescription(
           message['sdp'] as String?,
@@ -166,7 +166,7 @@ class WebRtcMirrorController {
     _peer = null;
     _remoteDescriptionSet = false;
     _queuedCandidates.clear();
-    if (_initialized) renderer.srcObject = null;
+    if (_initialized) { renderer.srcObject = null; }
   }
 
   Future<void> dispose() async {
@@ -174,7 +174,7 @@ class WebRtcMirrorController {
     await stop();
     await _subscription?.cancel();
     _subscription = null;
-    if (_initialized) await renderer.dispose();
+    if (_initialized) { await renderer.dispose(); }
     _initialized = false;
   }
 }
