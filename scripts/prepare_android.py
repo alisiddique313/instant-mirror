@@ -46,7 +46,7 @@ if "ScreenCaptureService" not in text:
 # activity can detach MediaProjection/WebRTC capture and leave the Windows
 # receiver with a permanently black renderer after switching orientation.
 activity_pattern = re.compile(
-    r'<activity\\b(?=[^>]*android:name="[^"]*MainActivity")[^>]*>',
+    r'<activity\b(?=[^>]*android:name="[^"]*MainActivity")[^>]*>',
     re.DOTALL,
 )
 activity_match = activity_pattern.search(text)
