@@ -22,6 +22,7 @@ jobs:
       - run: flutter create --platforms=android,windows --org com.alisiddique .
       - run: flutter pub get
       - run: python scripts/prepare_android.py
+      - run: python scripts/prepare_branding.py
       - run: dart format lib test
       - run: flutter analyze --fatal-infos
       - run: flutter test --reporter expanded
@@ -37,6 +38,7 @@ jobs:
       - run: flutter create --platforms=android,windows --org com.alisiddique .
       - run: flutter pub get
       - run: python scripts/prepare_android.py
+      - run: python scripts/prepare_branding.py
       - run: flutter build apk --release
       - uses: actions/upload-artifact@v4
         with:
@@ -54,6 +56,7 @@ jobs:
           cache: true
       - run: flutter create --platforms=android,windows --org com.alisiddique .
       - run: flutter pub get
+      - run: python scripts/prepare_branding.py
       - run: flutter analyze --fatal-infos
       - run: flutter build windows --release
       - uses: actions/upload-artifact@v4
