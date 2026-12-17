@@ -92,9 +92,15 @@ class WebRtcMirrorController {
     return peer;
   }
 
-  Future<void> startScreenShare({String quality = 'balanced'}) async {
+  Future<void> startScreenShare({
+    String quality = 'balanced',
+    int width = 1280,
+    int height = 720,
+  }) async {
     if (Platform.isAndroid) {
-      final permissionGranted = await Helper.requestCapturePermission();
+      final permissionGranted = await Helper.requestCapturePermission(
+        fullScreenOnly: true,
+      );
       if (permissionGranted != true) {
         throw StateError('Android screen-capture permission was not granted.');
       }
@@ -102,8 +108,17 @@ class WebRtcMirrorController {
           .invokeMethod<void>('start');
     }
     final peer = await _createPeer();
+    // Keep capture dimensions bounded instead of asking Android to encode the
+    // phone's full native resolution (which can be very large on modern phones).
+    // The caller swaps width/height for portrait displays. flutter_webrtc's
+    // orientation-aware capturer then updates the output when the phone rotates.
+    final frameRate = quality == 'low' ? 24 : 30;
     _captureStream = await navigator.mediaDevices.getDisplayMedia({
-      'video': true,
+      'video': {
+        'width': {'ideal': width},
+        'height': {'ideal': height},
+        'frameRate': {'ideal': frameRate, 'max': frameRate},
+      },
       'audio': false,
     });
     for (final track in _captureStream!.getTracks()) {
@@ -137,9 +152,9 @@ class WebRtcMirrorController {
       switch (quality) {
         case 'low':
           encoding
-            ..maxBitrate = 1200000
-            ..maxFramerate = 15
-            ..scaleResolutionDownBy = 2.0;
+            ..maxBitrate = 1500000
+            ..maxFramerate = 24
+            ..scaleResolutionDownBy = 1.0;
           break;
         case 'high':
           encoding
@@ -150,7 +165,7 @@ class WebRtcMirrorController {
         default:
           encoding
             ..maxBitrate = 3500000
-            ..maxFramerate = 24
+            ..maxFramerate = 30
             ..scaleResolutionDownBy = 1.0;
           break;
       }
