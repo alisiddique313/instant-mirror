@@ -346,7 +346,9 @@ class _HomePageState extends State<HomePage> {
                           final maximized = await windowManager.isMaximized();
                           if (maximized) { await windowManager.unmaximize(); }
                           else { await windowManager.maximize(); }
-                          if (mounted) setState(() => _windowMaximized = !maximized);
+                          if (mounted) {
+                            setState(() => _windowMaximized = !maximized);
+                          }
                         }),
                       _windowButton(Icons.close, 'Close', () => windowManager.close(), close: true),
                     ],

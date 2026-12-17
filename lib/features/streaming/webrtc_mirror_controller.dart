@@ -1,7 +1,7 @@
 import 'dart:async';
+import 'dart:developer' as developer;
 import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
@@ -69,8 +69,12 @@ class WebRtcMirrorController {
         } catch (error, stackTrace) {
           // Keep the receiver alive and surface the failure in debug logs.
           // A later onTrack event may still provide a stream association.
-          debugPrint('Instant Mirror: could not attach remote video track: $error');
-          debugPrintStack(stackTrace: stackTrace);
+          developer.log(
+            'Could not attach remote video track: $error',
+            name: 'InstantMirror.WebRTC',
+            error: error,
+            stackTrace: stackTrace,
+          );
         }
       }());
     };
