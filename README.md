@@ -1,27 +1,62 @@
 # Instant Mirror
 
-Android-to-Windows screen mirroring over a local Wi-Fi network or phone hotspot. Internet access is not required after both devices are on the same reachable LAN.
+Instant Mirror is a standalone Flutter application for mirroring an Android phone to a Windows PC over a local Wi-Fi network or phone hotspot. It is designed to work without internet once both devices are connected to the same reachable local network.
 
-## Project status
+## Implemented connection path
 
-This repository is being initialized. The first implementation milestone establishes the Flutter multi-platform app, local-network discovery/pairing foundation, automated checks, and architecture documentation. A successful CI build is not a substitute for testing on a real Android phone and Windows PC.
+- Flutter Android sender and Windows receiver UI.
+- UDP broadcast discovery on port 47831.
+- Local WebSocket signaling on TCP port 47832.
+- Windows approval queue for first-time phones.
+- Persistent trusted-device list and revocation on Windows.
+- Android remembers the last Windows receiver and attempts to reconnect when it is rediscovered.
+- WebRTC offer/answer and ICE candidate exchange.
+- Android MediaProjection consent flow and foreground capture notification.
+- WebRTC video rendering on Windows.
+- Android stream quality presets: Low data, Balanced, and High quality.
 
-## Planned connection flow
+## Connection steps
 
-1. Start the Windows receiver.
-2. Connect the phone and PC to the same Wi-Fi network or phone hotspot.
-3. The phone discovers the PC automatically on the local network.
-4. The PC asks the user to approve a new phone.
-5. The phone becomes a trusted device and can reconnect on later sessions.
-6. The user explicitly grants Android's system screen-capture permission before sharing.
+1. Build and start the Windows receiver.
+2. Connect the Android phone and Windows PC to the same Wi-Fi or phone hotspot.
+3. Start search on Android.
+4. Select the discovered Windows PC.
+5. Approve the phone on Windows the first time.
+6. Accept Android's system screen-capture prompt. The stream then starts.
+7. Choose Low data, Balanced, or High quality on Android.
+8. Later, Android attempts to reconnect to the last receiver when it is rediscovered. Windows still needs to be running and reachable.
 
 ## Build
 
-- Windows: install Flutter stable and Visual Studio C++ desktop workload, then run `flutter pub get`, `flutter analyze`, `flutter test`, and `flutter build windows --release`.
-- Android: build on GitHub Actions (or a machine with Android SDK) using `flutter build apk --release`. This avoids requiring Android SDK on a low-storage development laptop.
+The repository does not require Android SDK on a low-storage development laptop. GitHub Actions creates the platform folders and builds the Android APK on a cloud runner.
 
-## Important platform limits
+For a local Windows build, install Flutter stable and Visual Studio's C++ desktop workload, then run:
 
-Android requires a visible, user-approved MediaProjection prompt for every screen-capture session. The app cannot silently start capturing. Some hotspot implementations block multicast/broadcast or client-to-client traffic; discovery includes a UDP broadcast path, but actual hotspot compatibility must be verified on target devices. The operating system may require the user to enable the hotspot and join it manually.
+```powershell
+flutter create --platforms=android,windows --org com.alisiddique .
+flutter pub get
+flutter analyze
+flutter test
+flutter build windows --release
+```
 
-See [Architecture](docs/ARCHITECTURE.md), [Connection protocol](docs/CONNECTION_PROTOCOL.md), and [Security](docs/SECURITY.md).
+The Android cloud build additionally runs `python scripts/prepare_android.py` to configure the MediaProjection service and local-network permissions.
+
+## Network and security limitations
+
+- No internet relay or cloud server is used. Both devices must be on the same reachable LAN.
+- UDP broadcast may be blocked by some phone hotspots, guest Wi-Fi networks, VPNs, or client-isolation settings.
+- Windows Defender Firewall must allow Instant Mirror on Private networks for UDP 47831, TCP 47832, and the app's dynamically allocated WebRTC UDP media ports.
+- The local WebSocket signaling channel currently uses plain `ws://`; do not use this on an untrusted network. WebRTC encrypts media with DTLS-SRTP, but signaling identity is currently a persistent app-generated device ID rather than a cryptographic identity.
+- Android always requires explicit system consent for screen capture. The foreground notification remains visible while sharing.
+
+## Project docs
+
+- [Architecture](docs/ARCHITECTURE.md)
+- [Connection protocol](docs/CONNECTION_PROTOCOL.md)
+- [Security](docs/SECURITY.md)
+- [Implementation status](docs/IMPLEMENTATION_STATUS.md)
+
+## Validation
+
+CI runs Flutter analysis, widget/unit tests, Android APK compilation, and Windows release compilation. A successful cloud build does not replace final real-device testing on the specific Android phone and Windows PC, especially for hotspot discovery and MediaProjection behavior.
