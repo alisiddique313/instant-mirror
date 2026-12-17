@@ -98,7 +98,9 @@ class WebRtcMirrorController {
     int height = 720,
   }) async {
     if (Platform.isAndroid) {
-      final permissionGranted = await Helper.requestCapturePermission();
+      final permissionGranted = await Helper.requestCapturePermission(
+        fullScreenOnly: true,
+      );
       if (permissionGranted != true) {
         throw StateError('Android screen-capture permission was not granted.');
       }
