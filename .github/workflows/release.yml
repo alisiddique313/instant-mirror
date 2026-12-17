@@ -48,18 +48,6 @@ jobs:
           channel: stable
           cache: true
       - run: flutter create --platforms=android,windows --org com.alisiddique .
-      - name: Set Android app display name
-        run: |
-          python - <<'PY'
-          import xml.etree.ElementTree as ET
-          path = "android/app/src/main/AndroidManifest.xml"
-          tree = ET.parse(path)
-          application = tree.getroot().find("application")
-          if application is None:
-              raise SystemExit("Android manifest has no application element")
-          application.set("{http://schemas.android.com/apk/res/android}label", "Instant Mirror")
-          tree.write(path, encoding="utf-8", xml_declaration=True)
-          PY
       - run: flutter pub get
       - run: python scripts/prepare_android.py
       - run: flutter build apk --release
