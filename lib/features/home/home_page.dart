@@ -21,6 +21,7 @@ class _HomePageState extends State<HomePage> {
   bool _running = false;
   bool _booting = true;
   bool _connecting = false;
+  bool _rendererReady = false;
   String _status = 'Preparing local connection…';
   List<MirrorDevice> _devices = const [];
   List<MirrorDevice> _pending = const [];
@@ -39,7 +40,6 @@ class _HomePageState extends State<HomePage> {
     try {
       final connection = await ConnectionService.create();
       final mirror = WebRtcMirrorController(connection);
-      await mirror.initialize();
       connection.devices.addListener(_refresh);
       connection.pendingDevices.addListener(_refresh);
       connection.trustedDeviceIds.addListener(_refresh);
@@ -86,6 +86,8 @@ class _HomePageState extends State<HomePage> {
     if (mirror == null || !mounted) return;
     setState(() => _status = 'Android screen permission is required to begin sharing.');
     try {
+      await mirror.initialize();
+      if (mounted) setState(() => _rendererReady = true);
       await mirror.startScreenShare();
       if (mounted) setState(() => _status = 'Screen sharing. Keep Instant Mirror open.');
     } catch (error) {
@@ -103,6 +105,10 @@ class _HomePageState extends State<HomePage> {
       return;
     }
     try {
+      if (_isWindows) {
+        await _mirror?.initialize();
+        if (mounted) setState(() => _rendererReady = true);
+      }
       await connection.start(receiver: _isWindows);
       if (mounted) setState(() => _running = true);
     } catch (error) {
@@ -254,7 +260,7 @@ class _HomePageState extends State<HomePage> {
                         icon: const Icon(Icons.delete_outline),
                       ),
                     )),
-                if (_mirror != null)
+                if (_mirror != null && _rendererReady)
                   Container(
                     height: 360,
                     margin: const EdgeInsets.only(top: 16),
@@ -293,7 +299,7 @@ class _HomePageState extends State<HomePage> {
                           onTap: _connecting ? null : () => _connect(device),
                         ),
                       )),
-                if (_mirror != null)
+                if (_mirror != null && _rendererReady)
                   Container(
                     height: 240,
                     margin: const EdgeInsets.only(top: 16),
