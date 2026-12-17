@@ -64,7 +64,7 @@ class WebRtcMirrorController {
         try {
           final remoteStream =
               await createLocalMediaStream('instant-mirror-remote');
-          await remoteStream.addTrack(event.track, addToNative: false);
+          await remoteStream.addTrack(event.track);
           renderer.srcObject = remoteStream;
         } catch (error, stackTrace) {
           // Keep the receiver alive and surface the failure in debug logs.
