@@ -38,6 +38,10 @@ jobs:
       - run: flutter build windows --release
       - shell: pwsh
         run: Compress-Archive -Path build/windows/x64/runner/Release/* -DestinationPath Instant-Mirror-Windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: Instant-Mirror-Windows.zip
 
   publish:
     needs: [android, windows]
