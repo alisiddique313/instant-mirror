@@ -92,11 +92,7 @@ class WebRtcMirrorController {
     return peer;
   }
 
-  Future<void> startScreenShare({
-    String quality = 'balanced',
-    int width = 1280,
-    int height = 720,
-  }) async {
+  Future<void> startScreenShare({String quality = 'balanced'}) async {
     if (Platform.isAndroid) {
       final permissionGranted = await Helper.requestCapturePermission(
         fullScreenOnly: true,
@@ -108,15 +104,13 @@ class WebRtcMirrorController {
           .invokeMethod<void>('start');
     }
     final peer = await _createPeer();
-    // Keep capture dimensions bounded instead of asking Android to encode the
-    // phone's full native resolution (which can be very large on modern phones).
-    // The caller swaps width/height for portrait displays. flutter_webrtc's
-    // orientation-aware capturer then updates the output when the phone rotates.
+    // Let MediaProjection report the display's live dimensions. Fixed width /
+    // height constraints can become stale when Android rotates into landscape,
+    // leaving the Windows renderer with a blank or frozen frame. Resolution is
+    // reduced at the sender below to keep decoding smooth on the Windows PC.
     final frameRate = quality == 'low' ? 24 : 30;
     _captureStream = await navigator.mediaDevices.getDisplayMedia({
       'video': {
-        'width': {'ideal': width},
-        'height': {'ideal': height},
         'frameRate': {'ideal': frameRate, 'max': frameRate},
       },
       'audio': false,
@@ -152,21 +146,21 @@ class WebRtcMirrorController {
       switch (quality) {
         case 'low':
           encoding
-            ..maxBitrate = 1500000
+            ..maxBitrate = 1200000
             ..maxFramerate = 24
-            ..scaleResolutionDownBy = 1.0;
+            ..scaleResolutionDownBy = 1.8;
           break;
         case 'high':
           encoding
-            ..maxBitrate = 8000000
+            ..maxBitrate = 5500000
             ..maxFramerate = 30
             ..scaleResolutionDownBy = 1.0;
           break;
         default:
           encoding
-            ..maxBitrate = 3500000
+            ..maxBitrate = 2500000
             ..maxFramerate = 30
-            ..scaleResolutionDownBy = 1.0;
+            ..scaleResolutionDownBy = 1.35;
           break;
       }
       parameters.encodings = encodings;

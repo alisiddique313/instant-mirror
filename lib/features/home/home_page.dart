@@ -91,25 +91,12 @@ class _HomePageState extends State<HomePage> {
   Future<void> _beginScreenShare() async {
     final mirror = _mirror;
     if (mirror == null || !mounted) { return; }
-    // Read layout information before the first async gap; BuildContext must
-    // not be accessed after awaiting initialization.
-    final screenSize = MediaQuery.sizeOf(context);
     setState(() => _status = 'Android screen permission is required to begin sharing.');
     try {
       await mirror.initialize();
       if (!mounted) { return; }
       setState(() => _rendererReady = true);
-      final isLandscape = screenSize.width >= screenSize.height;
-      // Keep a consistent 720p capture ceiling for every live quality
-      // preset. The preset can then change bitrate/FPS without renegotiating
-      // or restarting MediaProjection while the user is sharing.
-      const longEdge = 1280;
-      const shortEdge = 720;
-      await mirror.startScreenShare(
-        quality: _quality,
-        width: isLandscape ? longEdge : shortEdge,
-        height: isLandscape ? shortEdge : longEdge,
-      );
+      await mirror.startScreenShare(quality: _quality);
       if (mounted) {
         setState(() => _status = 'Screen sharing. Keep Instant Mirror open.');
       }
