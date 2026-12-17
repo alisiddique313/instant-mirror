@@ -60,13 +60,25 @@ def main() -> None:
                 )
             manifest.write_text(content, encoding="utf-8")
 
-    # Flutter's Windows runner uses this ICO for the executable and taskbar.
+    # Flutter's Windows runner uses this ICO for the executable, taskbar,
+    # and Explorer. Keep the native resource declaration explicit so the
+    # generated runner cannot silently fall back to the Flutter icon.
     icon_path = root / "windows/runner/resources/app_icon.ico"
     if icon_path.parent.exists():
         png = png_bytes(256)
         header = struct.pack("<HHH", 0, 1, 1)
         entry = struct.pack("<BBBBHHII", 0, 0, 0, 0, 1, 32, len(png), 22)
         icon_path.write_bytes(header + entry + png)
+
+        runner_rc = root / "windows/runner/Runner.rc"
+        if runner_rc.exists():
+            resource_line = 'IDI_APP_ICON ICON "resources\\\\app_icon.ico"'
+            rc_content = runner_rc.read_text(encoding="utf-8")
+            if "IDI_APP_ICON" not in rc_content:
+                runner_rc.write_text(
+                    resource_line + "\\n" + rc_content,
+                    encoding="utf-8",
+                )
 
 
 if __name__ == "__main__":
