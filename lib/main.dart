@@ -1,8 +1,27 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
+import 'package:window_manager/window_manager.dart';
+
 import 'features/home/home_page.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (Platform.isWindows) {
+    await windowManager.ensureInitialized();
+    const options = WindowOptions(
+      size: Size(1180, 780),
+      minimumSize: Size(760, 540),
+      center: true,
+      backgroundColor: Color(0xFF050505),
+      title: 'Instant Mirror',
+      titleBarStyle: TitleBarStyle.hidden,
+    );
+    await windowManager.waitUntilReadyToShow(options, () async {
+      await windowManager.show();
+      await windowManager.focus();
+    });
+  }
   runApp(const InstantMirrorApp());
 }
 
