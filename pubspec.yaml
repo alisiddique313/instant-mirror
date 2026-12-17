@@ -8,6 +8,7 @@ dependencies:
   flutter:
     sdk: flutter
   flutter_webrtc: ^1.8.0
+  material_ui: ^1.0.0
   shared_preferences: ^2.5.3
   uuid: ^4.5.1
 dev_dependencies:
