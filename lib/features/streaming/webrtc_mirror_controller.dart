@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
@@ -63,13 +64,13 @@ class WebRtcMirrorController {
         try {
           final remoteStream =
               await createLocalMediaStream('instant-mirror-remote');
-          await remoteStream.addTrack(event.track);
+          await remoteStream.addTrack(event.track, addToNative: false);
           renderer.srcObject = remoteStream;
         } catch (error, stackTrace) {
           // Keep the receiver alive and surface the failure in debug logs.
           // A later onTrack event may still provide a stream association.
-          print('Instant Mirror: could not attach remote video track: $error');
-          print(stackTrace);
+          debugPrint('Instant Mirror: could not attach remote video track: $error');
+          debugPrintStack(stackTrace: stackTrace);
         }
       }());
     };
