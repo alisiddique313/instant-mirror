@@ -1,18 +1,30 @@
+import 'dart:async';
 import 'dart:io';
+
 import 'package:flutter/material.dart';
-import '../network/discovery_service.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
+
+import '../network/connection_service.dart';
+import '../streaming/webrtc_mirror_controller.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
+
   @override
   State<HomePage> createState() => _HomePageState();
 }
 
 class _HomePageState extends State<HomePage> {
-  final DiscoveryService _discovery = DiscoveryService();
+  ConnectionService? _connection;
+  WebRtcMirrorController? _mirror;
+  StreamSubscription<Map<String, dynamic>>? _events;
   bool _running = false;
-  String _status = 'Ready to discover devices';
+  bool _booting = true;
+  bool _connecting = false;
+  String _status = 'Preparing local connection…';
   List<MirrorDevice> _devices = const [];
+  List<MirrorDevice> _pending = const [];
+  List<String> _trusted = const [];
 
   bool get _isWindows => Platform.isWindows;
   bool get _isAndroid => Platform.isAndroid;
@@ -20,74 +32,158 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
-    _discovery.devices.addListener(_refresh);
-    _discovery.status.addListener(_refresh);
+    _initialize();
+  }
+
+  Future<void> _initialize() async {
+    try {
+      final connection = await ConnectionService.create();
+      final mirror = WebRtcMirrorController(connection);
+      await mirror.initialize();
+      connection.devices.addListener(_refresh);
+      connection.pendingDevices.addListener(_refresh);
+      connection.trustedDeviceIds.addListener(_refresh);
+      connection.status.addListener(_refresh);
+      _events = connection.messages.listen(_onMessage);
+      if (!mounted) return;
+      setState(() {
+        _connection = connection;
+        _mirror = mirror;
+        _booting = false;
+        _status = 'Ready. Start the receiver or search for a PC.';
+      });
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _booting = false;
+        _status = 'Initialization failed: $error';
+      });
+    }
   }
 
   void _refresh() {
-    if (!mounted) return;
+    final connection = _connection;
+    if (!mounted || connection == null) return;
     setState(() {
-      _devices = _discovery.devices.value;
-      _status = _discovery.status.value;
+      _devices = connection.devices.value;
+      _pending = connection.pendingDevices.value;
+      _trusted = connection.trustedDeviceIds.value;
+      _status = connection.status.value;
     });
   }
 
+  void _onMessage(Map<String, dynamic> message) {
+    if (message['type'] == 'pair_accepted' && _isAndroid) {
+      _beginScreenShare();
+    }
+    if (message['type'] == 'pair_rejected' && mounted) {
+      setState(() => _connecting = false);
+    }
+  }
+
+  Future<void> _beginScreenShare() async {
+    final mirror = _mirror;
+    if (mirror == null || !mounted) return;
+    setState(() => _status = 'Android screen permission is required to begin sharing.');
+    try {
+      await mirror.startScreenShare();
+      if (mounted) setState(() => _status = 'Screen sharing. Keep Instant Mirror open.');
+    } catch (error) {
+      if (mounted) setState(() => _status = 'Screen sharing was not started: $error');
+    }
+  }
+
   Future<void> _toggle() async {
+    final connection = _connection;
+    if (connection == null) return;
     if (_running) {
-      await _discovery.stop();
-      setState(() => _running = false);
+      await _mirror?.stop();
+      await connection.stop();
+      if (mounted) setState(() => _running = false);
       return;
     }
     try {
-      await _discovery.start(receiver: _isWindows);
-      setState(() => _running = true);
+      await connection.start(receiver: _isWindows);
+      if (mounted) setState(() => _running = true);
     } catch (error) {
-      setState(() => _status = 'Could not start discovery: $error');
+      if (mounted) setState(() => _status = 'Could not start local service: $error');
     }
+  }
+
+  Future<void> _connect(MirrorDevice device) async {
+    final connection = _connection;
+    if (connection == null) return;
+    setState(() => _connecting = true);
+    try {
+      await connection.connectTo(device);
+    } catch (_) {
+      if (mounted) setState(() => _connecting = false);
+    }
+  }
+
+  Future<void> _approve(String id) async {
+    await _connection?.approveDevice(id);
+  }
+
+  Future<void> _reject(String id) async {
+    _connection?.rejectDevice(id);
+  }
+
+  Future<void> _revoke(String id) async {
+    await _connection?.revokeDevice(id);
   }
 
   @override
   void dispose() {
-    _discovery.devices.removeListener(_refresh);
-    _discovery.status.removeListener(_refresh);
-    _discovery.dispose();
+    _events?.cancel();
+    final connection = _connection;
+    if (connection != null) {
+      connection.devices.removeListener(_refresh);
+      connection.pendingDevices.removeListener(_refresh);
+      connection.trustedDeviceIds.removeListener(_refresh);
+      connection.status.removeListener(_refresh);
+      unawaited(_mirror?.dispose());
+      unawaited(connection.dispose());
+    }
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final role = _isWindows ? 'Windows receiver' : _isAndroid ? 'Android sender' : 'Supported device';
+    final role = _isWindows ? 'Windows receiver' : _isAndroid ? 'Android sender' : 'Unsupported platform';
     return Scaffold(
       appBar: AppBar(
         title: const Text('Instant Mirror', style: TextStyle(fontWeight: FontWeight.w700)),
         actions: [
           Padding(
             padding: const EdgeInsets.only(right: 16),
-            child: Icon(_running ? Icons.wifi_tethering : Icons.wifi_tethering_off,
-                color: _running ? Colors.greenAccent : Colors.white54),
+            child: Icon(
+              _running ? Icons.wifi_tethering : Icons.wifi_tethering_off,
+              color: _running ? Colors.greenAccent : Colors.white54,
+            ),
           ),
         ],
       ),
       body: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 720),
+          constraints: const BoxConstraints(maxWidth: 760),
           child: ListView(
             padding: const EdgeInsets.all(24),
             children: [
-              const SizedBox(height: 24),
-              const Icon(Icons.screen_share_rounded, size: 72, color: Color(0xFF9B8CFF)),
-              const SizedBox(height: 18),
+              const SizedBox(height: 8),
+              const Icon(Icons.screen_share_rounded, size: 64, color: Color(0xFF9B8CFF)),
+              const SizedBox(height: 12),
               Text(role, textAlign: TextAlign.center,
                   style: Theme.of(context).textTheme.headlineSmall),
               const SizedBox(height: 8),
               Text(
                 _isWindows
-                    ? 'Make this PC discoverable so your phone can connect.'
-                    : 'Find a Windows receiver on the same Wi-Fi or phone hotspot.',
+                    ? 'Keep this receiver open. Your phone can find it on the same Wi-Fi or hotspot.'
+                    : 'Find your Windows PC on the same Wi-Fi or phone hotspot. No internet is needed.',
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: Colors.white60),
               ),
-              const SizedBox(height: 28),
+              const SizedBox(height: 20),
               Card(
                 color: const Color(0xFF171A26),
                 child: Padding(
@@ -97,29 +193,89 @@ class _HomePageState extends State<HomePage> {
                     children: [
                       const Text('Connection status', style: TextStyle(fontWeight: FontWeight.bold)),
                       const SizedBox(height: 10),
-                      Text(_status, style: const TextStyle(color: Colors.white70)),
-                      const SizedBox(height: 18),
+                      Text(_booting ? 'Initializing…' : _status,
+                          style: const TextStyle(color: Colors.white70)),
+                      const SizedBox(height: 16),
                       SizedBox(
                         width: double.infinity,
                         child: FilledButton.icon(
-                          onPressed: _toggle,
+                          onPressed: _booting || (!_isWindows && !_isAndroid) ? null : _toggle,
                           icon: Icon(_running ? Icons.stop : Icons.play_arrow),
                           label: Text(_running
                               ? 'Stop ${_isWindows ? 'receiver' : 'discovery'}'
-                              : 'Start ${_isWindows ? 'receiver' : 'discovery'}'),
+                              : 'Start ${_isWindows ? 'receiver' : 'search'}'),
                         ),
                       ),
                     ],
                   ),
                 ),
               ),
+              if (_isWindows) ...[
+                const SizedBox(height: 20),
+                Text('New connection requests (${_pending.length})',
+                    style: Theme.of(context).textTheme.titleMedium),
+                if (_pending.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 10),
+                    child: Text('New phones will appear here for your approval.',
+                        style: TextStyle(color: Colors.white54)),
+                  ),
+                ..._pending.map((device) => Card(
+                      child: ListTile(
+                        leading: const Icon(Icons.phone_android),
+                        title: Text(device.name),
+                        subtitle: const Text('Not trusted yet'),
+                        trailing: Wrap(
+                          spacing: 4,
+                          children: [
+                            IconButton(
+                              tooltip: 'Approve device',
+                              onPressed: () => _approve(device.id),
+                              icon: const Icon(Icons.check_circle, color: Colors.greenAccent),
+                            ),
+                            IconButton(
+                              tooltip: 'Reject device',
+                              onPressed: () => _reject(device.id),
+                              icon: const Icon(Icons.cancel, color: Colors.redAccent),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )),
+                const SizedBox(height: 14),
+                Text('Trusted devices (${_trusted.length})',
+                    style: Theme.of(context).textTheme.titleMedium),
+                ..._trusted.map((id) => ListTile(
+                      leading: const Icon(Icons.verified_user_outlined),
+                      title: Text('Device ${id.substring(0, id.length > 8 ? 8 : id.length)}'),
+                      trailing: IconButton(
+                        tooltip: 'Revoke trust',
+                        onPressed: () => _revoke(id),
+                        icon: const Icon(Icons.delete_outline),
+                      ),
+                    )),
+                if (_mirror != null)
+                  Container(
+                    height: 360,
+                    margin: const EdgeInsets.only(top: 16),
+                    decoration: BoxDecoration(
+                      color: Colors.black,
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: RTCVideoView(
+                      _mirror!.renderer,
+                      objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
+                    ),
+                  ),
+              ],
               if (_isAndroid) ...[
-                const SizedBox(height: 22),
+                const SizedBox(height: 20),
                 Text('Available PCs (${_devices.length})',
                     style: Theme.of(context).textTheme.titleMedium),
                 const SizedBox(height: 8),
                 if (_devices.isEmpty)
-                  const Text('No receiver found yet. Keep both devices on the same local network.',
+                  const Text('No receiver found yet. Start the receiver on Windows and keep both devices on the same network.',
                       style: TextStyle(color: Colors.white54))
                 else
                   ..._devices.map((device) => Card(
@@ -127,15 +283,31 @@ class _HomePageState extends State<HomePage> {
                           leading: const Icon(Icons.desktop_windows),
                           title: Text(device.name),
                           subtitle: Text('${device.address}:${device.port}'),
-                          trailing: const Icon(Icons.chevron_right),
-                          onTap: () => setState(() => _status =
-                              'Receiver discovered. Pairing and streaming are not connected yet.'),
+                          trailing: _connecting
+                              ? const SizedBox(
+                                  width: 20,
+                                  height: 20,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.chevron_right),
+                          onTap: _connecting ? null : () => _connect(device),
                         ),
                       )),
+                if (_mirror != null)
+                  Container(
+                    height: 240,
+                    margin: const EdgeInsets.only(top: 16),
+                    decoration: BoxDecoration(
+                      color: Colors.black,
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: RTCVideoView(_mirror!.renderer),
+                  ),
               ],
-              const SizedBox(height: 24),
+              const SizedBox(height: 20),
               const Text(
-                'Both devices must be on the same reachable Wi-Fi/hotspot network. Android always asks for screen-capture permission before sharing.',
+                'Android displays a system screen-capture permission prompt before sharing. Some phone hotspots block device-to-device traffic; those networks may not work until client isolation is disabled.',
                 style: TextStyle(color: Colors.white38, fontSize: 12),
                 textAlign: TextAlign.center,
               ),
