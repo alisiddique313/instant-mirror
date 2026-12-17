@@ -166,7 +166,7 @@ class WebRtcMirrorController {
     _peer = null;
     _remoteDescriptionSet = false;
     _queuedCandidates.clear();
-    renderer.srcObject = null;
+    if (_initialized) renderer.srcObject = null;
   }
 
   Future<void> dispose() async {
