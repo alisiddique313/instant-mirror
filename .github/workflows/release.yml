@@ -48,15 +48,27 @@ jobs:
           channel: stable
           cache: true
       - run: flutter create --platforms=android,windows --org com.alisiddique .
+      - name: Set Android app display name
+        run: |
+          python - <<'PY'
+          import xml.etree.ElementTree as ET
+          path = "android/app/src/main/AndroidManifest.xml"
+          tree = ET.parse(path)
+          application = tree.getroot().find("application")
+          if application is None:
+              raise SystemExit("Android manifest has no application element")
+          application.set("{http://schemas.android.com/apk/res/android}label", "Instant Mirror")
+          tree.write(path, encoding="utf-8", xml_declaration=True)
+          PY
       - run: flutter pub get
       - run: python scripts/prepare_android.py
       - run: flutter build apk --release
       - name: Prepare Android release asset
-        run: cp build/app/outputs/flutter-apk/app-release.apk Instant-Mirror-Android.apk
+        run: cp build/app/outputs/flutter-apk/app-release.apk Instant-Mirror.apk
       - uses: actions/upload-artifact@v4
         with:
           name: android-release
-          path: Instant-Mirror-Android.apk
+          path: Instant-Mirror.apk
           if-no-files-found: error
 
   windows:
@@ -109,5 +121,5 @@ jobs:
           name: Instant Mirror ${{ needs.version.outputs.version }}
           generate_release_notes: true
           files: |
-            release-assets/Instant-Mirror-Android.apk
+            release-assets/Instant-Mirror.apk
             release-assets/Instant-Mirror-Windows.zip
