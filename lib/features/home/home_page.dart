@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -68,6 +69,16 @@ class _HomePageState extends State<HomePage> {
 
   void _onRendererChanged() {
     if (mounted) { setState(() {}); }
+  }
+
+  Future<void> _copyDiagnostics() async {
+    final log = _mirror?.diagnosticLog ?? '';
+    await Clipboard.setData(ClipboardData(text: log));
+    if (mounted) {
+      setState(() => _status = log.isEmpty
+          ? 'No mirror diagnostics have been recorded yet.'
+          : 'Diagnostics copied. Paste them into ChatGPT for review.');
+    }
   }
 
   void _refresh() {
@@ -345,6 +356,7 @@ class _HomePageState extends State<HomePage> {
                       Icon(_running ? Icons.wifi_tethering : Icons.wifi_tethering_off,
                           size: 17, color: _running ? Colors.greenAccent : Colors.white54),
                       const SizedBox(width: 12),
+                      _windowButton(Icons.copy_all, 'Copy diagnostics', () => unawaited(_copyDiagnostics())),
                       _windowButton(Icons.minimize, 'Minimize', () => windowManager.minimize()),
                       _windowButton(_windowMaximized ? Icons.filter_none : Icons.crop_square,
                         _windowMaximized ? 'Restore' : 'Maximize', () async {
@@ -364,6 +376,11 @@ class _HomePageState extends State<HomePage> {
           : AppBar(
               title: const Text('Instant Mirror', style: TextStyle(fontWeight: FontWeight.w700)),
               actions: [
+                IconButton(
+                  tooltip: 'Copy diagnostics',
+                  onPressed: _copyDiagnostics,
+                  icon: const Icon(Icons.copy_all),
+                ),
                 Padding(
                   padding: const EdgeInsets.only(right: 16),
                   child: Icon(_running ? Icons.wifi_tethering : Icons.wifi_tethering_off,
