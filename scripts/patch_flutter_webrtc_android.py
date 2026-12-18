@@ -23,10 +23,10 @@ REGISTER_NEW = """        // Android 14+ reports the exact captured-content size
                 if (newWidth == width && newHeight == height) return;
                 synchronized (OrientationAwareScreenCapturer.this) {
                     if (isDisposed || isStopped) return;
-                    width = newWidth;
-                    height = newHeight;
-                    oldWidth = newWidth;
-                    oldHeight = newHeight;
+                    OrientationAwareScreenCapturer.this.width = newWidth;
+                    OrientationAwareScreenCapturer.this.height = newHeight;
+                    OrientationAwareScreenCapturer.this.oldWidth = newWidth;
+                    OrientationAwareScreenCapturer.this.oldHeight = newHeight;
                     if (surfaceTextureHelper == null || mediaProjection == null) return;
                     if (virtualDisplay == null) {
                         createVirtualDisplay();
