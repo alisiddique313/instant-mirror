@@ -22,6 +22,9 @@ class WebRtcMirrorController {
   final List<RTCIceCandidate> _queuedCandidates = [];
   Stopwatch? _diagnosticClock;
   final List<String> _diagnosticEntries = [];
+  int _lastRendererWidth = 0;
+  int _lastRendererHeight = 0;
+  bool _rendererRecoveryScheduled = false;
 
   String get diagnosticLog => _diagnosticEntries.join('\n');
 
@@ -46,7 +49,18 @@ class WebRtcMirrorController {
       _logDiagnostic('Renderer: first frame rendered');
     };
     renderer.onResize = () {
-      _logDiagnostic('Renderer: video size ${renderer.videoWidth}x${renderer.videoHeight}');
+      final width = renderer.videoWidth;
+      final height = renderer.videoHeight;
+      _logDiagnostic('Renderer: video size ${width}x${height}');
+      if (width <= 0 || height <= 0) return;
+      if (width == _lastRendererWidth && height == _lastRendererHeight) return;
+      final hadPreviousSize = _lastRendererWidth > 0 && _lastRendererHeight > 0;
+      _lastRendererWidth = width;
+      _lastRendererHeight = height;
+      if (hadPreviousSize) {
+        _logDiagnostic('Renderer: orientation/size changed; scheduling native view rebind');
+        unawaited(_recoverRendererAfterResize(width, height));
+      }
     };
     _initialized = true;
     _logDiagnostic('Renderer initialized');
@@ -80,6 +94,44 @@ class WebRtcMirrorController {
         error: error,
         stackTrace: stackTrace,
       );
+    }
+  }
+
+  Future<void> _recoverRendererAfterResize(int expectedWidth, int expectedHeight) async {
+    if (_rendererRecoveryScheduled || !_initialized) return;
+    _rendererRecoveryScheduled = true;
+    try {
+      // Allow the native capturer and decoder to finish resizing before
+      // rebinding the same live stream to the Windows texture renderer.
+      await Future<void>.delayed(const Duration(milliseconds: 180));
+      if (!_initialized ||
+          renderer.videoWidth != expectedWidth ||
+          renderer.videoHeight != expectedHeight) {
+        _logDiagnostic('Renderer recovery skipped; video dimensions changed again');
+        return;
+      }
+      final stream = _remoteStream;
+      if (stream == null || stream.getVideoTracks().isEmpty) {
+        _logDiagnostic('Renderer recovery skipped; no active remote video track');
+        return;
+      }
+      _logDiagnostic('Renderer recovery: detaching and reattaching existing remote stream');
+      renderer.srcObject = null;
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      if (_initialized && identical(_remoteStream, stream)) {
+        renderer.srcObject = stream;
+        _logDiagnostic('Renderer recovery: remote stream rebound');
+      }
+    } catch (error, stackTrace) {
+      developer.log(
+        'Renderer recovery after resize failed: $error',
+        name: 'InstantMirror.WebRTC',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      _logDiagnostic('Renderer recovery failed: $error');
+    } finally {
+      _rendererRecoveryScheduled = false;
     }
   }
 
