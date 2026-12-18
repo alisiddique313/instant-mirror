@@ -51,7 +51,7 @@ class WebRtcMirrorController {
     renderer.onResize = () {
       final width = renderer.videoWidth;
       final height = renderer.videoHeight;
-      _logDiagnostic('Renderer: video size ${width}x${height}');
+      _logDiagnostic('Renderer: video size $width x $height');
       if (width <= 0 || height <= 0) return;
       if (width == _lastRendererWidth && height == _lastRendererHeight) return;
       final hadPreviousSize = _lastRendererWidth > 0 && _lastRendererHeight > 0;
