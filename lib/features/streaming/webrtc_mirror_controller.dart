@@ -20,13 +20,36 @@ class WebRtcMirrorController {
   bool _started = false;
   bool _initialized = false;
   final List<RTCIceCandidate> _queuedCandidates = [];
+  Stopwatch? _diagnosticClock;
+  final List<String> _diagnosticEntries = [];
+
+  String get diagnosticLog => _diagnosticEntries.join('\n');
+
+  void _logDiagnostic(String event) {
+    final elapsed = _diagnosticClock?.elapsedMilliseconds;
+    final prefix = elapsed == null ? '' : '+${elapsed}ms ';
+    final message = '${DateTime.now().toIso8601String()} $prefix$event';
+    _diagnosticEntries.add(message);
+    if (_diagnosticEntries.length > 120) {
+      _diagnosticEntries.removeRange(0, _diagnosticEntries.length - 120);
+    }
+    developer.log(message, name: 'InstantMirror.Diagnostics');
+  }
 
   bool get isRunning => _started;
 
   Future<void> initialize() async {
     if (_initialized) { return; }
     await renderer.initialize();
+    _diagnosticClock ??= Stopwatch()..start();
+    renderer.onFirstFrameRendered = () {
+      _logDiagnostic('Renderer: first frame rendered');
+    };
+    renderer.onResize = () {
+      _logDiagnostic('Renderer: video size ${renderer.videoWidth}x${renderer.videoHeight}');
+    };
     _initialized = true;
+    _logDiagnostic('Renderer initialized');
     _subscription ??= _connection.messages.listen(_handleMessage);
   }
 
@@ -49,6 +72,7 @@ class WebRtcMirrorController {
       // Rebind on every video-track event so the native renderer refreshes
       // after a source-size/orientation transition.
       renderer.srcObject = stream;
+      _logDiagnostic('Remote video track attached; track=${track.id}');
     } catch (error, stackTrace) {
       developer.log(
         'Could not attach remote video track: $error',
@@ -80,9 +104,11 @@ class WebRtcMirrorController {
       if (event.track.kind != 'video') {
         return;
       }
+      _logDiagnostic('Peer: remote video track received');
       unawaited(_attachRemoteVideoTrack(event.track));
     };
     peer.onConnectionState = (state) {
+      _logDiagnostic('Peer connection state: $state');
       if (state == RTCPeerConnectionState.RTCPeerConnectionStateConnected) {
         _started = true;
       } else if (state ==
@@ -96,43 +122,57 @@ class WebRtcMirrorController {
     return peer;
   }
 
-  Future<void> startScreenShare({String quality = 'balanced'}) async {
+  Future<void> startScreenShare({String quality = 'low'}) async {
+    _diagnosticClock ??= Stopwatch()..start();
+    _logDiagnostic('Screen-share startup requested; quality=$quality');
     if (Platform.isAndroid) {
+      final permissionClock = Stopwatch()..start();
       final permissionGranted = await Helper.requestCapturePermission(
         fullScreenOnly: true,
       );
       if (permissionGranted != true) {
         throw StateError('Android screen-capture permission was not granted.');
       }
+      _logDiagnostic('MediaProjection permission completed in ${permissionClock.elapsedMilliseconds}ms');
+      final serviceClock = Stopwatch()..start();
       await const MethodChannel('instant_mirror/screen_capture')
           .invokeMethod<void>('start');
+      _logDiagnostic('Foreground capture service started in ${serviceClock.elapsedMilliseconds}ms');
     }
+    final peerClock = Stopwatch()..start();
     final peer = await _createPeer();
+    _logDiagnostic('Peer created/reused in ${peerClock.elapsedMilliseconds}ms');
     // Let MediaProjection report the display's live dimensions. Fixed width /
     // height constraints can become stale when Android rotates into landscape,
     // leaving the Windows renderer with a blank or frozen frame. Resolution is
     // reduced at the sender below to keep decoding smooth on the Windows PC.
     final frameRate = quality == 'low' ? 24 : 30;
+    final captureClock = Stopwatch()..start();
     _captureStream = await navigator.mediaDevices.getDisplayMedia({
       'video': {
         'frameRate': {'ideal': frameRate, 'max': frameRate},
       },
       'audio': false,
     });
+    _logDiagnostic('getDisplayMedia completed in ${captureClock.elapsedMilliseconds}ms; tracks=${_captureStream!.getTracks().length}');
     for (final track in _captureStream!.getTracks()) {
       await peer.addTrack(track, _captureStream!);
     }
+    _logDiagnostic('Capture tracks added to peer');
     await setQuality(quality);
+    final offerClock = Stopwatch()..start();
     final offer = await peer.createOffer({
       'offerToReceiveAudio': false,
       'offerToReceiveVideo': false,
     });
     await peer.setLocalDescription(offer);
+    _logDiagnostic('Offer created and local description set in ${offerClock.elapsedMilliseconds}ms');
     _connection.send({
       'type': 'offer',
       'sdp': offer.sdp,
       'sdpType': offer.type,
     });
+    _logDiagnostic('Offer sent to paired device');
   }
 
   Future<void> setQuality(String quality) async {
@@ -140,6 +180,7 @@ class WebRtcMirrorController {
     if (peer == null) return;
 
     final senders = await peer.getSenders();
+    _logDiagnostic('Applying stream quality: $quality; sender count=${senders.length}');
     for (final sender in senders) {
       if (sender.track?.kind != 'video') continue;
       final parameters = sender.parameters;
@@ -174,6 +215,7 @@ class WebRtcMirrorController {
 
   Future<void> _handleMessage(Map<String, dynamic> message) async {
     final type = message['type'];
+    _logDiagnostic('Signaling message received: $type');
     if (type == 'offer') {
       final peer = await _createPeer();
       await peer.setRemoteDescription(
@@ -220,13 +262,16 @@ class WebRtcMirrorController {
   }
 
   Future<void> _flushCandidates(RTCPeerConnection peer) async {
+    final queuedCount = _queuedCandidates.length;
     for (final candidate in _queuedCandidates) {
       await peer.addCandidate(candidate);
     }
     _queuedCandidates.clear();
+    _logDiagnostic('Flushed $queuedCount queued ICE candidates');
   }
 
   Future<void> stop() async {
+    _logDiagnostic('Stopping mirror session');
     _started = false;
     for (final track in _captureStream?.getTracks() ?? <MediaStreamTrack>[]) {
       await track.stop();
@@ -248,6 +293,7 @@ class WebRtcMirrorController {
     await _remoteStream?.dispose();
     _remoteStream = null;
     if (_initialized) { renderer.srcObject = null; }
+    _logDiagnostic('Mirror session stopped');
   }
 
   Future<void> dispose() async {
