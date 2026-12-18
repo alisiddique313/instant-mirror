@@ -67,12 +67,18 @@ class WebRtcMirrorController {
       _logDiagnostic('Renderer: native first-frame callback');
     };
     target.onResize = () {
-      if (!identical(target, _renderer)) return;
+      if (!identical(target, _renderer)) {
+        return;
+      }
       final width = target.videoWidth;
       final height = target.videoHeight;
       _logDiagnostic('Renderer: video size $width x $height');
-      if (width <= 0 || height <= 0) return;
-      if (width == _lastRendererWidth && height == _lastRendererHeight) return;
+      if (width <= 0 || height <= 0) {
+        return;
+      }
+      if (width == _lastRendererWidth && height == _lastRendererHeight) {
+        return;
+      }
       final hadPreviousSize = _lastRendererWidth > 0 && _lastRendererHeight > 0;
       _lastRendererWidth = width;
       _lastRendererHeight = height;
@@ -115,7 +121,9 @@ class WebRtcMirrorController {
   }
 
   Future<void> _recoverRendererAfterResize(int expectedWidth, int expectedHeight) async {
-    if (_rendererRecoveryScheduled || !_initialized) return;
+    if (_rendererRecoveryScheduled || !_initialized) {
+      return;
+    }
     _rendererRecoveryScheduled = true;
     try {
       await Future<void>.delayed(const Duration(milliseconds: 180));
@@ -142,7 +150,9 @@ class WebRtcMirrorController {
   }
 
   Future<void> _recreateNativeRenderer({required String reason}) async {
-    if (!_initialized) return;
+    if (!_initialized) {
+      return;
+    }
     final stream = _remoteStream;
     if (stream == null || stream.getVideoTracks().isEmpty) {
       _logDiagnostic('Native renderer recreation skipped; remote video track is unavailable');
@@ -197,7 +207,9 @@ class WebRtcMirrorController {
   }
 
   void _startVideoWatchdog() {
-    if (!Platform.isWindows) return;
+    if (!Platform.isWindows) {
+      return;
+    }
     _videoWatchdog?.cancel();
     _lastDecodedVideoFrames = null;
     _lastDecodedFrameAt = DateTime.now();
@@ -209,21 +221,31 @@ class WebRtcMirrorController {
   }
 
   Future<void> _checkIncomingVideoProgress() async {
-    if (_videoWatchdogCheckInFlight || !_started || _peer == null) return;
+    if (_videoWatchdogCheckInFlight || !_started || _peer == null) {
+      return;
+    }
     _videoWatchdogCheckInFlight = true;
     try {
       final reports = await _peer!.getStats();
       int? decodedFrames;
       int? receivedBytes;
       for (final report in reports) {
-        if (report.type != 'inbound-rtp') continue;
+        if (report.type != 'inbound-rtp') {
+          continue;
+        }
         final values = report.values;
         final mediaKind = values['kind'] ?? values['mediaType'];
-        if (mediaKind != null && mediaKind != 'video') continue;
+        if (mediaKind != null && mediaKind != 'video') {
+          continue;
+        }
         final frames = values['framesDecoded'];
         final bytes = values['bytesReceived'];
-        if (frames is num) decodedFrames = (decodedFrames ?? 0) + frames.toInt();
-        if (bytes is num) receivedBytes = (receivedBytes ?? 0) + bytes.toInt();
+        if (frames is num) {
+          decodedFrames = (decodedFrames ?? 0) + frames.toInt();
+        }
+        if (bytes is num) {
+          receivedBytes = (receivedBytes ?? 0) + bytes.toInt();
+        }
       }
       if (decodedFrames == null) {
         _logDiagnostic('Video watchdog: inbound video frame counters unavailable; renderer health cannot be confirmed');
@@ -386,15 +408,21 @@ class WebRtcMirrorController {
 
   Future<void> setQuality(String quality) async {
     final peer = _peer;
-    if (peer == null) return;
+    if (peer == null) {
+      return;
+    }
 
     final senders = await peer.getSenders();
     _logDiagnostic('Applying stream quality: $quality; sender count=${senders.length}');
     for (final sender in senders) {
-      if (sender.track?.kind != 'video') continue;
+      if (sender.track?.kind != 'video') {
+        continue;
+      }
       final parameters = sender.parameters;
       final encodings = parameters.encodings;
-      if (encodings == null || encodings.isEmpty) continue;
+      if (encodings == null || encodings.isEmpty) {
+        continue;
+      }
 
       final encoding = encodings.first;
       switch (quality) {
