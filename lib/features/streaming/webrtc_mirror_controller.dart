@@ -21,11 +21,19 @@ class WebRtcMirrorController {
   bool _initialized = false;
   final List<RTCIceCandidate> _queuedCandidates = [];
   Stopwatch? _diagnosticClock;
+  final List<String> _diagnosticEntries = [];
+
+  String get diagnosticLog => _diagnosticEntries.join('\n');
 
   void _logDiagnostic(String event) {
     final elapsed = _diagnosticClock?.elapsedMilliseconds;
     final prefix = elapsed == null ? '' : '+${elapsed}ms ';
-    developer.log('$prefix$event', name: 'InstantMirror.Diagnostics');
+    final message = '${DateTime.now().toIso8601String()} $prefix$event';
+    _diagnosticEntries.add(message);
+    if (_diagnosticEntries.length > 120) {
+      _diagnosticEntries.removeRange(0, _diagnosticEntries.length - 120);
+    }
+    developer.log(message, name: 'InstantMirror.Diagnostics');
   }
 
   bool get isRunning => _started;
