@@ -14,12 +14,14 @@ REGISTER_NEW = """        // Android 14+ reports the exact captured-content size
         registeredMediaProjectionCallback = new MediaProjection.Callback() {
             @Override
             public void onStop() {
+                super.onStop();
                 mediaProjectionCallback.onStop();
             }
 
             @Override
             public void onCapturedContentResize(int newWidth, int newHeight) {
                 if (newWidth <= 0 || newHeight <= 0) return;
+                if (newWidth == width && newHeight == height) return;
                 synchronized (OrientationAwareScreenCapturer.this) {
                     if (isDisposed || isStopped) return;
                     width = newWidth;
