@@ -23,7 +23,7 @@ class _HomePageState extends State<HomePage> {
   bool _booting = true;
   bool _connecting = false;
   bool _rendererReady = false;
-  String _quality = 'balanced';
+  String _quality = 'low';
   String _status = 'Preparing local connection…';
   List<MirrorDevice> _devices = const [];
   List<MirrorDevice> _pending = const [];
@@ -44,6 +44,7 @@ class _HomePageState extends State<HomePage> {
     try {
       final connection = await ConnectionService.create();
       final mirror = WebRtcMirrorController(connection);
+      mirror.renderer.addListener(_onRendererChanged);
       connection.devices.addListener(_refresh);
       connection.pendingDevices.addListener(_refresh);
       connection.trustedDeviceIds.addListener(_refresh);
@@ -63,6 +64,10 @@ class _HomePageState extends State<HomePage> {
         _status = 'Initialization failed: $error';
       });
     }
+  }
+
+  void _onRendererChanged() {
+    if (mounted) { setState(() {}); }
   }
 
   void _refresh() {
@@ -180,6 +185,7 @@ class _HomePageState extends State<HomePage> {
       connection.pendingDevices.removeListener(_refresh);
       connection.trustedDeviceIds.removeListener(_refresh);
       connection.status.removeListener(_refresh);
+      _mirror?.renderer.removeListener(_onRendererChanged);
       unawaited(_mirror?.dispose());
       unawaited(connection.dispose());
     }

@@ -57,6 +57,7 @@ jobs:
           cache: true
       - run: flutter create --platforms=android,windows --org com.alisiddique .
       - run: flutter pub get
+      - run: python scripts/patch_flutter_webrtc_android.py
       - run: python scripts/prepare_android.py
       - run: python scripts/prepare_branding.py
       - name: Build versioned Android APK
