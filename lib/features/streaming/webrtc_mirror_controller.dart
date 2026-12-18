@@ -25,6 +25,7 @@ class WebRtcMirrorController {
   int _lastRendererWidth = 0;
   int _lastRendererHeight = 0;
   bool _rendererRecoveryScheduled = false;
+  Future<void>? _screenShareStartFuture;
 
   String get diagnosticLog => _diagnosticEntries.join('\n');
 
@@ -174,7 +175,28 @@ class WebRtcMirrorController {
     return peer;
   }
 
-  Future<void> startScreenShare({String quality = 'low'}) async {
+  Future<void> startScreenShare({String quality = 'low'}) {
+    final inFlight = _screenShareStartFuture;
+    if (inFlight != null) {
+      _logDiagnostic('Duplicate screen-share request ignored; startup is already in progress');
+      return inFlight;
+    }
+    final existingStream = _captureStream;
+    if (existingStream != null && existingStream.getVideoTracks().isNotEmpty) {
+      _logDiagnostic('Duplicate screen-share request ignored; capture is already active');
+      return Future<void>.value();
+    }
+
+    final startFuture = _startScreenShareInternal(quality);
+    _screenShareStartFuture = startFuture;
+    return startFuture.whenComplete(() {
+      if (identical(_screenShareStartFuture, startFuture)) {
+        _screenShareStartFuture = null;
+      }
+    });
+  }
+
+  Future<void> _startScreenShareInternal(String quality) async {
     _diagnosticClock ??= Stopwatch()..start();
     _logDiagnostic('Screen-share startup requested; quality=$quality');
     if (Platform.isAndroid) {
