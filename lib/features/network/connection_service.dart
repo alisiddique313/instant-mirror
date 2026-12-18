@@ -48,6 +48,8 @@ class ConnectionService {
   bool _receiver = false;
   bool _disposed = false;
   bool _autoConnectAttempted = false;
+  Future<void>? _connectFuture;
+  String? _clientDeviceId;
   String get deviceName => Platform.localHostname;
 
   static Future<ConnectionService> create() async {
@@ -144,7 +146,29 @@ class ConnectionService {
     }
   }
 
-  Future<void> connectTo(MirrorDevice device) async {
+  Future<void> connectTo(MirrorDevice device) {
+    final inFlight = _connectFuture;
+    if (inFlight != null) {
+      status.value = 'Connection to ${device.name} is already being established.';
+      return inFlight;
+    }
+    if (_clientSocket != null && _clientDeviceId == device.id) {
+      status.value = 'Already connected or awaiting approval from ${device.name}.';
+      return Future<void>.value();
+    }
+
+    // Set the shared future before the first await so manual and discovery-based
+    // auto-connect cannot open parallel WebSockets for the same phone.
+    final future = _connectToInternal(device);
+    _connectFuture = future;
+    return future.whenComplete(() {
+      if (identical(_connectFuture, future)) {
+        _connectFuture = null;
+      }
+    });
+  }
+
+  Future<void> _connectToInternal(MirrorDevice device) async {
     await disconnectClient();
     status.value = 'Connecting to ${device.name}…';
     try {
@@ -153,14 +177,22 @@ class ConnectionService {
         compression: CompressionOptions.compressionOff,
       ).timeout(const Duration(seconds: 8));
       _clientSocket = socket;
+      _clientDeviceId = device.id;
       socket.listen(
         _handleClientMessage,
         onDone: () {
-          if (identical(_clientSocket, socket)) { _clientSocket = null; }
+          if (identical(_clientSocket, socket)) {
+            _clientSocket = null;
+            _clientDeviceId = null;
+          }
           _autoConnectAttempted = false;
           status.value = 'Connection closed';
         },
         onError: (Object error) {
+          if (identical(_clientSocket, socket)) {
+            _clientSocket = null;
+            _clientDeviceId = null;
+          }
           _autoConnectAttempted = false;
           status.value = 'Connection error: $error';
         },
@@ -226,6 +258,18 @@ class ConnectionService {
         address: remoteAddress,
         port: signalingPort,
       );
+      final activeSocket = _pairedSockets[id];
+      if (activeSocket != null && activeSocket.readyState == WebSocket.open) {
+        status.value = 'Ignored duplicate connection request from ${device.name}.';
+        if (!identical(activeSocket, socket)) {
+          socket.close(WebSocketStatus.policyViolation, 'Device is already paired');
+        }
+        return;
+      }
+      final pendingSocket = _pendingSockets[id];
+      if (pendingSocket != null && !identical(pendingSocket, socket)) {
+        pendingSocket.close(WebSocketStatus.policyViolation, 'Replaced by a newer pairing request');
+      }
       if (trustedDeviceIds.value.contains(id)) {
         _acceptSocket(device, socket);
       } else {
@@ -315,6 +359,7 @@ class ConnectionService {
   Future<void> disconnectClient() async {
     final socket = _clientSocket;
     _clientSocket = null;
+    _clientDeviceId = null;
     await socket?.close();
   }
 
