@@ -45,7 +45,7 @@ class _HomePageState extends State<HomePage> {
     try {
       final connection = await ConnectionService.create();
       final mirror = WebRtcMirrorController(connection);
-      mirror.renderer.addListener(_onRendererChanged);
+      mirror.rendererRevision.addListener(_onRendererChanged);
       connection.devices.addListener(_refresh);
       connection.pendingDevices.addListener(_refresh);
       connection.trustedDeviceIds.addListener(_refresh);
@@ -196,7 +196,7 @@ class _HomePageState extends State<HomePage> {
       connection.pendingDevices.removeListener(_refresh);
       connection.trustedDeviceIds.removeListener(_refresh);
       connection.status.removeListener(_refresh);
-      _mirror?.renderer.removeListener(_onRendererChanged);
+      _mirror?.rendererRevision.removeListener(_onRendererChanged);
       unawaited(_mirror?.dispose());
       unawaited(connection.dispose());
     }
@@ -234,6 +234,7 @@ class _HomePageState extends State<HomePage> {
           child: _mirror != null && _rendererReady
               ? RTCVideoView(
                   _mirror!.renderer,
+                  key: ValueKey(_mirror!.rendererRevision.value),
                   objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
                 )
               : const Text(
