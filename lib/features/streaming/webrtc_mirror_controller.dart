@@ -109,8 +109,11 @@ class WebRtcMirrorController {
         await stream.addTrack(track);
       }
       await renderer.setSrcObject(stream: stream);
+      // The Windows RTCVideoView may already be mounted with an empty source.
+      // Force a widget rebuild after the native renderer receives its stream.
+      rendererRevision.value++;
       _lastDecodedFrameAt ??= DateTime.now();
-      _logDiagnostic('Remote video track attached; track=${track.id}; stream=${stream.id}');
+      _logDiagnostic('Remote video track attached; track=${track.id}; stream=${stream.id}; texture=${renderer.textureId}; size=${renderer.videoWidth}x${renderer.videoHeight}; revision=${rendererRevision.value}');
     } catch (error, stackTrace) {
       developer.log(
         'Could not attach remote video track: $error',
