@@ -52,7 +52,10 @@ DISPLAY_LISTENER_NEW = """        mediaProjection.registerCallback(registeredMed
                     }
                 }
             };
-            // Serialize display-change resizing with onFrame() and MediaProjection callbacks.\n            // Running this listener on the main thread can deadlock: it holds the capturer\n            // monitor while waiting for the capture thread, whose onFrame() needs that monitor.\n            displayManager.registerDisplayListener(displayListener, surfaceTextureHelper.getHandler());
+            // Serialize display-change resizing with onFrame() and MediaProjection callbacks.
+            // Running this listener on the main thread can deadlock: it holds the capturer
+            // monitor while waiting for the capture thread, whose onFrame() needs that monitor.
+            displayManager.registerDisplayListener(displayListener, surfaceTextureHelper.getHandler());
         }"""
 UNREGISTER_OLD = "                    mediaProjection.unregisterCallback(mediaProjectionCallback);"
 UNREGISTER_NEW = """                    if (registeredMediaProjectionCallback != null) {
