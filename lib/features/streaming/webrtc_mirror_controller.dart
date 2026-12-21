@@ -108,9 +108,12 @@ class WebRtcMirrorController {
       if (!alreadyAttached) {
         await stream.addTrack(track);
       }
-      await renderer.setSrcObject(stream: stream);
+      // Windows needs the actual remote track ID when binding a synthetic
+      // MediaStream. Without it, WebRTC can decode inbound frames while the
+      // native Flutter texture remains black.
+      await renderer.setSrcObject(stream: stream, trackId: track.id);
       _lastDecodedFrameAt ??= DateTime.now();
-      _logDiagnostic('Remote video track attached; track=${track.id}; stream=${stream.id}');
+      _logDiagnostic('Remote video track attached to renderer; track=${track.id}; stream=${stream.id}; texture=${renderer.textureId}; renderVideo=${renderer.renderVideo}');
     } catch (error, stackTrace) {
       developer.log(
         'Could not attach remote video track: $error',
@@ -187,7 +190,17 @@ class WebRtcMirrorController {
 
       // Attach the existing remote stream before publishing the replacement.
       // The peer connection, remote track, and Android capture are not touched.
-      await replacement.setSrcObject(stream: stream);
+      final videoTracks = stream.getVideoTracks();
+      if (videoTracks.isEmpty) {
+        replacement.removeListener(_onRendererValueChanged);
+        await replacement.dispose();
+        _logDiagnostic('Native renderer recreation aborted; remote video track disappeared');
+        return;
+      }
+      await replacement.setSrcObject(
+        stream: stream,
+        trackId: videoTracks.first.id,
+      );
       if (!_initialized || !identical(_remoteStream, stream)) {
         replacement.removeListener(_onRendererValueChanged);
         await replacement.dispose();
