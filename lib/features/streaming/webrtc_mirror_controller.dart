@@ -35,6 +35,7 @@ class WebRtcMirrorController {
   DateTime? _lastDecodedFrameAt;
   DateTime? _lastNativeRendererRecoveryAt;
   int _nativeRendererRecoveryAttempts = 0;
+  bool _nativeRendererRecoveryInProgress = false;
 
   String get diagnosticLog => _diagnosticEntries.join('\n');
 
@@ -150,9 +151,13 @@ class WebRtcMirrorController {
   }
 
   Future<void> _recreateNativeRenderer({required String reason}) async {
-    if (!_initialized) {
+    if (!_initialized || _nativeRendererRecoveryInProgress) {
+      if (_nativeRendererRecoveryInProgress) {
+        _logDiagnostic('Native renderer recreation skipped; another recovery is already running');
+      }
       return;
     }
+
     final stream = _remoteStream;
     if (stream == null || stream.getVideoTracks().isEmpty) {
       _logDiagnostic('Native renderer recreation skipped; remote video track is unavailable');
@@ -166,8 +171,10 @@ class WebRtcMirrorController {
       return;
     }
 
+    _nativeRendererRecoveryInProgress = true;
     final previous = _renderer;
     final replacement = RTCVideoRenderer();
+    var replacementIsActive = false;
     _logDiagnostic('Native renderer recreation started; reason=$reason; preserving stream=${stream.id}; tracks=${stream.getVideoTracks().length}');
     try {
       _configureRendererCallbacks(replacement);
@@ -177,25 +184,43 @@ class WebRtcMirrorController {
         await replacement.dispose();
         return;
       }
-      // Attach the already-decoding remote stream to a brand-new native
-      // texture. The Android MediaProjection and peer connection are untouched.
+
+      // Attach the existing remote stream before publishing the replacement.
+      // The peer connection, remote track, and Android capture are not touched.
       await replacement.setSrcObject(stream: stream);
+      if (!_initialized || !identical(_remoteStream, stream)) {
+        replacement.removeListener(_onRendererValueChanged);
+        await replacement.dispose();
+        return;
+      }
+
       _renderer = replacement;
-      _lastRendererWidth = 0;
-      _lastRendererHeight = 0;
-      _lastNativeRendererRecoveryAt = now;
+      replacementIsActive = true;
+      _lastRendererWidth = replacement.videoWidth;
+      _lastRendererHeight = replacement.videoHeight;
+      _lastNativeRendererRecoveryAt = DateTime.now();
       _nativeRendererRecoveryAttempts++;
       rendererRevision.value++;
-      await Future<void>.delayed(const Duration(milliseconds: 250));
+      _logDiagnostic('Native renderer published; size=${_lastRendererWidth}x$_lastRendererHeight; texture=${replacement.textureId}');
+
+      // Give the Windows widget time to mount the new texture before releasing
+      // the old one. Disposal failure must never invalidate the active renderer.
+      await Future<void>.delayed(const Duration(milliseconds: 300));
       previous.removeListener(_onRendererValueChanged);
       previous.srcObject = null;
-      await previous.dispose();
-      _logDiagnostic('Native renderer recreation complete; new texture=${replacement.textureId}; remote stream and peer preserved');
-    } catch (error, stackTrace) {
-      replacement.removeListener(_onRendererValueChanged);
       try {
-        await replacement.dispose();
-      } catch (_) {}
+        await previous.dispose();
+      } catch (error) {
+        _logDiagnostic('Previous native renderer disposal failed; replacement remains active: $error');
+      }
+      _logDiagnostic('Native renderer recreation complete; remote stream and peer preserved');
+    } catch (error, stackTrace) {
+      if (!replacementIsActive) {
+        replacement.removeListener(_onRendererValueChanged);
+        try {
+          await replacement.dispose();
+        } catch (_) {}
+      }
       developer.log(
         'Native renderer recreation failed: $error',
         name: 'InstantMirror.WebRTC',
@@ -203,6 +228,8 @@ class WebRtcMirrorController {
         stackTrace: stackTrace,
       );
       _logDiagnostic('Native renderer recreation failed: $error');
+    } finally {
+      _nativeRendererRecoveryInProgress = false;
     }
   }
 
