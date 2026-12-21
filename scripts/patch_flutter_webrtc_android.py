@@ -52,7 +52,10 @@ DISPLAY_LISTENER_NEW = """        mediaProjection.registerCallback(registeredMed
                     }
                 }
             };
-            displayManager.registerDisplayListener(displayListener, new Handler(Looper.getMainLooper()));
+            // Serialize display-change resizing with onFrame() and MediaProjection callbacks.
+            // Running this listener on the main thread can deadlock: it holds the capturer
+            // monitor while waiting for the capture thread, whose onFrame() needs that monitor.
+            displayManager.registerDisplayListener(displayListener, surfaceTextureHelper.getHandler());
         }"""
 UNREGISTER_OLD = "                    mediaProjection.unregisterCallback(mediaProjectionCallback);"
 UNREGISTER_NEW = """                    if (registeredMediaProjectionCallback != null) {
@@ -158,7 +161,7 @@ def main():
         raise SystemExit("Could not locate Android imports in flutter_webrtc capturer")
     text = text.replace(
         import_anchor,
-        import_anchor + "import android.os.Build;\nimport android.os.Handler;\nimport android.os.Looper;\n",
+        import_anchor + "import android.os.Build;\nimport android.os.Looper;\n",
         1,
     )
 
