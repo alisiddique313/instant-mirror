@@ -67,6 +67,47 @@ CREATE_NEW = """        if (virtualDisplay == null) {
         }
         capturerObserver.onCapturerStarted(true);"""
 
+
+CHANGE_FORMAT_OLD = """            ThreadUtils.invokeAtFrontUninterruptibly(surfaceTextureHelper.getHandler(), new Runnable() {
+                @Override
+                public void run() {
+                    if (surfaceTextureHelper == null || mediaProjection == null) {
+                        return;
+                    }
+
+                    if (virtualDisplay != null) {
+                        resizeVirtualDisplay();
+                    } else {
+                        createVirtualDisplay();
+                    }
+                }
+            });"""
+CHANGE_FORMAT_NEW = """            // onFrame() is already called on the SurfaceTextureHelper thread.
+            // Posting synchronously to that same Handler can block the capture
+            // thread exactly when rotation changes the dimensions, stopping all
+            // subsequent frames and leaving the receiver black.
+            Runnable rotationResizeRunsOnCaptureThread = new Runnable() {
+                @Override
+                public void run() {
+                    if (surfaceTextureHelper == null || mediaProjection == null) {
+                        return;
+                    }
+
+                    if (virtualDisplay != null) {
+                        resizeVirtualDisplay();
+                    } else {
+                        createVirtualDisplay();
+                    }
+                }
+            };
+            if (Looper.myLooper() == surfaceTextureHelper.getHandler().getLooper()) {
+                rotationResizeRunsOnCaptureThread.run();
+            } else {
+                ThreadUtils.invokeAtFrontUninterruptibly(
+                        surfaceTextureHelper.getHandler(),
+                        rotationResizeRunsOnCaptureThread);
+            }"""
+
 def cache_roots():
     roots = []
     if os.environ.get("PUB_CACHE"):
@@ -100,12 +141,12 @@ def main():
     package = locate_package()
     source = package / RELATIVE_SOURCE
     text = source.read_text(encoding="utf-8")
-    marker = "registeredMediaProjectionCallback = new MediaProjection.Callback()"
+    marker = "rotationResizeRunsOnCaptureThread"
     if marker in text:
         print("flutter_webrtc Android rotation patch already applied")
         return
 
-    required = [REGISTER_OLD, UNREGISTER_OLD, CREATE_OLD]
+    required = [REGISTER_OLD, UNREGISTER_OLD, CREATE_OLD, CHANGE_FORMAT_OLD]
     if any(snippet not in text for snippet in required):
         raise SystemExit(
             "flutter_webrtc Android capturer source did not match the expected 1.8.0 layout; "
@@ -156,6 +197,7 @@ def main():
     text = text.replace(DISPLAY_LISTENER_OLD, DISPLAY_LISTENER_NEW, 1)
     text = text.replace(UNREGISTER_OLD, UNREGISTER_NEW, 1)
     text = text.replace(CREATE_OLD, CREATE_NEW, 1)
+    text = text.replace(CHANGE_FORMAT_OLD, CHANGE_FORMAT_NEW, 1)
 
     stop_anchor = "        isStopped = true;\n"
     if stop_anchor not in text:
