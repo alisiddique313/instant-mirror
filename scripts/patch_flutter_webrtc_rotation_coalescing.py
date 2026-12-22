@@ -33,7 +33,7 @@ def locate_package():
             if not manifest.exists():
                 continue
             version = re.search(
-                r"^version:\\s*([^\\s]+)",
+                r"^version:\s*([^\s]+)",
                 manifest.read_text(encoding="utf-8"),
                 re.M,
             )
@@ -59,29 +59,29 @@ def main():
             "an unexpected flutter_webrtc capturer."
         )
 
-    field_anchor = "    private boolean isPortrait;\\n"
+    field_anchor = "    private boolean isPortrait;\n"
     if field_anchor not in text:
         raise SystemExit("Could not find capturer orientation state")
     text = text.replace(
         field_anchor,
         field_anchor
-        + "    private volatile boolean rotationCallbacksInstalled = false;\\n",
+        + "    private volatile boolean rotationCallbacksInstalled = false;\n",
         1,
     )
 
     listener_anchor = (
         "            displayManager.registerDisplayListener("
-        "displayListener, surfaceTextureHelper.getHandler());\\n"
+        "displayListener, surfaceTextureHelper.getHandler());\n"
         "        }"
     )
     listener_replacement = (
         "            displayManager.registerDisplayListener("
-        "displayListener, surfaceTextureHelper.getHandler());\\n"
-        "            rotationCallbacksInstalled = true;\\n"
-        "        }\\n"
-        "        // Android 14+ supplies the authoritative captured-content size.\\n"
-        "        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {\\n"
-        "            rotationCallbacksInstalled = true;\\n"
+        "displayListener, surfaceTextureHelper.getHandler());\n"
+        "            rotationCallbacksInstalled = true;\n"
+        "        }\n"
+        "        // Android 14+ supplies the authoritative captured-content size.\n"
+        "        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {\n"
+        "            rotationCallbacksInstalled = true;\n"
         "        }"
     )
     if listener_anchor not in text:
