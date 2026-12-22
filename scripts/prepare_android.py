@@ -76,19 +76,7 @@ else:
     new_config = "|".join(required_config_changes)
     updated_tag = activity_tag[:-1] + f' android:configChanges="{new_config}">'
 
-# Lock the sender activity to portrait while the capture pipeline is stabilized.
-# This prevents device rotation from triggering WebRTC virtual-display resizes,
-# which have repeatedly caused the Windows receiver to stop receiving frames.
-orientation_match = re.search(r'android:screenOrientation="([^"]*)"', updated_tag)
-if orientation_match:
-    updated_tag = (
-        updated_tag[:orientation_match.start(1)]
-        + "portrait"
-        + updated_tag[orientation_match.end(1):]
-    )
-else:
-    updated_tag = updated_tag[:-1] + ' android:screenOrientation="portrait">'
-
+# Keep Android's natural orientation so portrait/landscape changes reach MediaProjection.
 text = text[:activity_match.start()] + updated_tag + text[activity_match.end():]
 manifest.write_text(text, encoding="utf-8")
 
