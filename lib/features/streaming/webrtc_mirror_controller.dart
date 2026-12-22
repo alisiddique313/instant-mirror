@@ -27,15 +27,11 @@ class WebRtcMirrorController {
   final List<String> _diagnosticEntries = [];
   int _lastRendererWidth = 0;
   int _lastRendererHeight = 0;
-  bool _rendererRecoveryScheduled = false;
   Future<void>? _screenShareStartFuture;
   Timer? _videoWatchdog;
   bool _videoWatchdogCheckInFlight = false;
   int? _lastDecodedVideoFrames;
   DateTime? _lastDecodedFrameAt;
-  DateTime? _lastNativeRendererRecoveryAt;
-  int _nativeRendererRecoveryAttempts = 0;
-  bool _nativeRendererRecoveryInProgress = false;
 
   String get diagnosticLog => _diagnosticEntries.join('\n');
 
@@ -80,13 +76,9 @@ class WebRtcMirrorController {
       if (width == _lastRendererWidth && height == _lastRendererHeight) {
         return;
       }
-      final hadPreviousSize = _lastRendererWidth > 0 && _lastRendererHeight > 0;
       _lastRendererWidth = width;
       _lastRendererHeight = height;
-      if (hadPreviousSize) {
-        _logDiagnostic('Renderer: orientation/size changed; scheduling native renderer recreation');
-        unawaited(_recoverRendererAfterResize(width, height));
-      }
+      _logDiagnostic('Renderer: size updated in place; keeping the active native renderer and WebRTC track');
     };
   }
 
@@ -124,128 +116,6 @@ class WebRtcMirrorController {
     }
   }
 
-  Future<void> _recoverRendererAfterResize(int expectedWidth, int expectedHeight) async {
-    if (_rendererRecoveryScheduled || !_initialized) {
-      return;
-    }
-    _rendererRecoveryScheduled = true;
-    try {
-      await Future<void>.delayed(const Duration(milliseconds: 180));
-      if (!_initialized ||
-          renderer.videoWidth != expectedWidth ||
-          renderer.videoHeight != expectedHeight) {
-        _logDiagnostic('Renderer recovery skipped; video dimensions changed again');
-        return;
-      }
-      await _recreateNativeRenderer(
-        reason: 'orientation changed to ${expectedWidth}x$expectedHeight',
-      );
-    } catch (error, stackTrace) {
-      developer.log(
-        'Renderer recovery after resize failed: $error',
-        name: 'InstantMirror.WebRTC',
-        error: error,
-        stackTrace: stackTrace,
-      );
-      _logDiagnostic('Renderer recovery failed: $error');
-    } finally {
-      _rendererRecoveryScheduled = false;
-    }
-  }
-
-  Future<void> _recreateNativeRenderer({required String reason}) async {
-    if (!_initialized || _nativeRendererRecoveryInProgress) {
-      if (_nativeRendererRecoveryInProgress) {
-        _logDiagnostic('Native renderer recreation skipped; another recovery is already running');
-      }
-      return;
-    }
-
-    final stream = _remoteStream;
-    if (stream == null || stream.getVideoTracks().isEmpty) {
-      _logDiagnostic('Native renderer recreation skipped; remote video track is unavailable');
-      return;
-    }
-    final now = DateTime.now();
-    final lastRecovery = _lastNativeRendererRecoveryAt;
-    if (lastRecovery != null &&
-        now.difference(lastRecovery) < const Duration(seconds: 5)) {
-      _logDiagnostic('Native renderer recreation throttled; reason=$reason');
-      return;
-    }
-
-    _nativeRendererRecoveryInProgress = true;
-    final previous = _renderer;
-    final replacement = RTCVideoRenderer();
-    var replacementIsActive = false;
-    _logDiagnostic('Native renderer recreation started; reason=$reason; preserving stream=${stream.id}; tracks=${stream.getVideoTracks().length}');
-    try {
-      _configureRendererCallbacks(replacement);
-      await replacement.initialize();
-      if (!_initialized || !identical(_remoteStream, stream)) {
-        replacement.removeListener(_onRendererValueChanged);
-        await replacement.dispose();
-        return;
-      }
-
-      // Attach the existing remote stream before publishing the replacement.
-      // The peer connection, remote track, and Android capture are not touched.
-      final videoTracks = stream.getVideoTracks();
-      if (videoTracks.isEmpty) {
-        replacement.removeListener(_onRendererValueChanged);
-        await replacement.dispose();
-        _logDiagnostic('Native renderer recreation aborted; remote video track disappeared');
-        return;
-      }
-      await replacement.setSrcObject(
-        stream: stream,
-        trackId: videoTracks.first.id,
-      );
-      if (!_initialized || !identical(_remoteStream, stream)) {
-        replacement.removeListener(_onRendererValueChanged);
-        await replacement.dispose();
-        return;
-      }
-
-      _renderer = replacement;
-      replacementIsActive = true;
-      _lastRendererWidth = replacement.videoWidth;
-      _lastRendererHeight = replacement.videoHeight;
-      _lastNativeRendererRecoveryAt = DateTime.now();
-      _nativeRendererRecoveryAttempts++;
-      rendererRevision.value++;
-      _logDiagnostic('Native renderer published; size=${_lastRendererWidth}x$_lastRendererHeight; texture=${replacement.textureId}');
-
-      // Give the Windows widget time to mount the new texture before releasing
-      // the old one. Disposal failure must never invalidate the active renderer.
-      await Future<void>.delayed(const Duration(milliseconds: 300));
-      previous.removeListener(_onRendererValueChanged);
-      previous.srcObject = null;
-      try {
-        await previous.dispose();
-      } catch (error) {
-        _logDiagnostic('Previous native renderer disposal failed; replacement remains active: $error');
-      }
-      _logDiagnostic('Native renderer recreation complete; remote stream and peer preserved');
-    } catch (error, stackTrace) {
-      if (!replacementIsActive) {
-        replacement.removeListener(_onRendererValueChanged);
-        try {
-          await replacement.dispose();
-        } catch (_) {}
-      }
-      developer.log(
-        'Native renderer recreation failed: $error',
-        name: 'InstantMirror.WebRTC',
-        error: error,
-        stackTrace: stackTrace,
-      );
-      _logDiagnostic('Native renderer recreation failed: $error');
-    } finally {
-      _nativeRendererRecoveryInProgress = false;
-    }
-  }
-
   void _startVideoWatchdog() {
     if (!Platform.isWindows) {
       return;
@@ -253,7 +123,6 @@ class WebRtcMirrorController {
     _videoWatchdog?.cancel();
     _lastDecodedVideoFrames = null;
     _lastDecodedFrameAt = DateTime.now();
-    _nativeRendererRecoveryAttempts = 0;
     _logDiagnostic('Video watchdog started; checking decoded inbound video frames every 3 seconds');
     _videoWatchdog = Timer.periodic(const Duration(seconds: 3), (_) {
       unawaited(_checkIncomingVideoProgress());
@@ -296,7 +165,6 @@ class WebRtcMirrorController {
         final delta = previousFrames == null ? decodedFrames : decodedFrames - previousFrames;
         _lastDecodedVideoFrames = decodedFrames;
         _lastDecodedFrameAt = DateTime.now();
-        _nativeRendererRecoveryAttempts = 0;
         _logDiagnostic('Video watchdog: decoded frames progressing; total=$decodedFrames; delta=$delta; bytesReceived=${receivedBytes ?? 0}');
         return;
       }
@@ -304,17 +172,8 @@ class WebRtcMirrorController {
       final lastProgress = _lastDecodedFrameAt ?? DateTime.now();
       final stalledFor = DateTime.now().difference(lastProgress);
       _logDiagnostic('Video watchdog: decoded frame counter stalled at $decodedFrames for ${stalledFor.inSeconds}s; bytesReceived=${receivedBytes ?? 0}');
-      if (stalledFor >= const Duration(seconds: 8) &&
-          _nativeRendererRecoveryAttempts < 3) {
-        _lastDecodedFrameAt = DateTime.now();
-        await _recreateNativeRenderer(
-          reason: 'inbound decoded video frames stalled for ${stalledFor.inSeconds}s',
-        );
-      } else if (stalledFor >= const Duration(seconds: 8) &&
-          _nativeRendererRecoveryAttempts >= 3) {
-        _logDiagnostic('Video watchdog: automatic renderer recovery limit reached; peer connection and Android capture left untouched');
-        _videoWatchdog?.cancel();
-        _videoWatchdog = null;
+      if (stalledFor >= const Duration(seconds: 8)) {
+        _logDiagnostic('Video watchdog: inbound video is not decoding; keeping the renderer and peer connection intact. Check Android capture/frame delivery before attempting receiver recovery');
       }
     } catch (error, stackTrace) {
       developer.log(
