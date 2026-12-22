@@ -29,6 +29,9 @@ class WebRtcMirrorController {
   int _lastRendererHeight = 0;
   Future<void>? _screenShareStartFuture;
   Timer? _videoWatchdog;
+  Timer? _rendererRebindTimer;
+  MediaStreamTrack? _remoteVideoTrack;
+  bool _rendererRebindInFlight = false;
   bool _videoWatchdogCheckInFlight = false;
   int? _lastDecodedVideoFrames;
   DateTime? _lastDecodedFrameAt;
@@ -78,7 +81,8 @@ class WebRtcMirrorController {
       }
       _lastRendererWidth = width;
       _lastRendererHeight = height;
-      _logDiagnostic('Renderer: size updated in place; keeping the active native renderer and WebRTC track');
+      _logDiagnostic('Renderer: size updated in place; scheduling a safe native video-sink rebind after rotation');
+      _scheduleRendererRebind();
     };
   }
 
@@ -86,7 +90,49 @@ class WebRtcMirrorController {
     rendererRevision.value++;
   }
 
+  void _scheduleRendererRebind() {
+    if (!Platform.isWindows || _remoteVideoTrack == null) {
+      return;
+    }
+    // Android may emit several size/rotation notifications during one physical
+    // rotation. Wait for the final dimensions, then rebind the existing track
+    // to the existing renderer/texture instead of destroying the native view.
+    _rendererRebindTimer?.cancel();
+    _rendererRebindTimer = Timer(const Duration(milliseconds: 800), () {
+      unawaited(_rebindRemoteVideoTrack());
+    });
+  }
+
+  Future<void> _rebindRemoteVideoTrack() async {
+    final track = _remoteVideoTrack;
+    final stream = _remoteStream;
+    if (!Platform.isWindows ||
+        track == null ||
+        stream == null ||
+        _rendererRebindInFlight ||
+        !_initialized) {
+      return;
+    }
+    _rendererRebindInFlight = true;
+    try {
+      _logDiagnostic('Renderer recovery: rebinding existing remote video track to the existing native texture after a size change');
+      await renderer.setSrcObject(stream: stream, trackId: track.id);
+      _logDiagnostic('Renderer recovery: native video-sink rebind completed; texture=${renderer.textureId}; renderVideo=${renderer.renderVideo}');
+    } catch (error, stackTrace) {
+      developer.log(
+        'Windows renderer recovery failed: $error',
+        name: 'InstantMirror.WebRTC',
+        error: error,
+        stackTrace: stackTrace,
+      );
+      _logDiagnostic('Renderer recovery failed: $error');
+    } finally {
+      _rendererRebindInFlight = false;
+    }
+  }
+
   Future<void> _attachRemoteVideoTrack(MediaStreamTrack track) async {
+    _remoteVideoTrack = track;
     try {
       // Keep one remote stream and one native renderer for the whole session.
       // A video-size change must not tear down the active receiver texture.
@@ -411,6 +457,9 @@ class WebRtcMirrorController {
     _started = false;
     _videoWatchdog?.cancel();
     _videoWatchdog = null;
+    _rendererRebindTimer?.cancel();
+    _rendererRebindTimer = null;
+    _remoteVideoTrack = null;
     for (final track in _captureStream?.getTracks() ?? <MediaStreamTrack>[]) {
       await track.stop();
     }
