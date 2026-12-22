@@ -88,8 +88,8 @@ class WebRtcMirrorController {
 
   Future<void> _attachRemoteVideoTrack(MediaStreamTrack track) async {
     try {
-      // Preserve the same remote stream and WebRTC track for every renderer
-      // recovery. Recreating a texture must never restart Android capture.
+      // Keep one remote stream and one native renderer for the whole session.
+      // A video-size change must not tear down the active receiver texture.
       var stream = _remoteStream;
       if (stream == null) {
         stream = await createLocalMediaStream('instant-mirror-remote');
