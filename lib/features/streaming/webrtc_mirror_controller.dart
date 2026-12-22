@@ -12,7 +12,7 @@ class WebRtcMirrorController {
   WebRtcMirrorController(this._connection);
 
   final ConnectionService _connection;
-  RTCVideoRenderer _renderer = RTCVideoRenderer();
+  final RTCVideoRenderer _renderer = RTCVideoRenderer();
   RTCVideoRenderer get renderer => _renderer;
   final ValueNotifier<int> rendererRevision = ValueNotifier<int>(0);
   RTCPeerConnection? _peer;
