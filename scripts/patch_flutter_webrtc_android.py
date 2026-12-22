@@ -85,10 +85,8 @@ CHANGE_FORMAT_OLD = """            ThreadUtils.invokeAtFrontUninterruptibly(surf
                     }
                 }
             });"""
-CHANGE_FORMAT_NEW = """            // onFrame() is already called on the SurfaceTextureHelper thread.
-            // Posting synchronously to that same Handler can block the capture
-            // thread exactly when rotation changes the dimensions, stopping all
-            // subsequent frames and leaving the receiver black.
+CHANGE_FORMAT_NEW = """            // Keep VirtualDisplay and SurfaceTexture changes on the capture thread.
+            // Run inline when already on that thread; otherwise dispatch synchronously.
             Runnable rotationResizeRunsOnCaptureThread = new Runnable() {
                 @Override
                 public void run() {
