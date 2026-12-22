@@ -6,7 +6,7 @@
 - Discovery: UDP broadcast probe/reply on port 47831. The phone sends a probe; Windows replies with its device ID, hostname, and TCP signaling port. The reply's source address is the receiver's current LAN address.
 - Pairing/signaling: WebSocket server on Windows at TCP port 47832. A first-time phone is placed in a Windows approval queue. Approved phone IDs are persisted using shared preferences.
 - Automatic reconnect: Android persists the last receiver ID. When that receiver is rediscovered, the app reconnects; Windows accepts the request only if the phone ID remains trusted.
-- Capture: Android's MediaProjection consent is requested through flutter_webrtc. A native foreground service is started after consent, then the capture stream is created.
+- Capture: Android's MediaProjection consent is requested through flutter_webrtc. A native foreground service is started after consent, then the capture stream is created. Rotation dimensions have one authoritative source per Android version: MediaProjection captured-content resize on Android 14+, or DisplayManager display-change events on older versions. Frame callbacks must not overwrite those dimensions using stale display metrics.
 - Media: WebRTC offer/answer and ICE candidates are exchanged over the local WebSocket. Media uses WebRTC DTLS-SRTP encryption. No STUN/TURN relay is configured; peers must be reachable directly on the LAN.
 - Quality: Android presets adjust the outgoing WebRTC video sender's maximum bitrate, frame rate, and resolution down-scaling.
 
