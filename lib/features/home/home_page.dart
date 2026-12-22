@@ -234,7 +234,6 @@ class _HomePageState extends State<HomePage> {
           child: _mirror != null && _rendererReady
               ? RTCVideoView(
                   _mirror!.renderer,
-                  key: ValueKey(_mirror!.rendererRevision.value),
                   objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
                 )
               : const Text(
