@@ -117,15 +117,15 @@ class WebRtcMirrorController {
     try {
       _logDiagnostic('Renderer recovery: rebinding existing remote video track to the existing native texture after a size change');
       await renderer.setSrcObject(stream: stream, trackId: track.id);
-      _logDiagnostic('Renderer recovery: native video-sink rebind completed; texture=\u0024{renderer.textureId}; renderVideo=\u0024{renderer.renderVideo}');
+      _logDiagnostic('Renderer recovery: native video-sink rebind completed; texture=' + renderer.textureId.toString() + '; renderVideo=' + renderer.renderVideo.toString());
     } catch (error, stackTrace) {
       developer.log(
-        'Windows renderer recovery failed: \u0024error',
+        'Windows renderer recovery failed: ' + error.toString(),
         name: 'InstantMirror.WebRTC',
         error: error,
         stackTrace: stackTrace,
       );
-      _logDiagnostic('Renderer recovery failed: \u0024error');
+      _logDiagnostic('Renderer recovery failed: ' + error.toString());
     } finally {
       _rendererRebindInFlight = false;
     }
