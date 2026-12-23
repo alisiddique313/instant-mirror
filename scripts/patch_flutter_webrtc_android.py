@@ -6,7 +6,8 @@ PACKAGE_VERSION = "1.8.0"
 RELATIVE_SOURCE = Path(
     "android/src/main/java/com/cloudwebrtc/webrtc/OrientationAwareScreenCapturer.java"
 )
-PATCH_MARKER = "instantMirrorStableRotationResize"
+PATCH_MARKER = "instantMirrorDeferredRotationResize"
+PREVIOUS_STABLE_PATCH_MARKER = "instantMirrorStableRotationResize"
 PREVIOUS_SAFE_PATCH_MARKER = "instantMirrorSafeVirtualDisplayResize"
 PREVIOUS_PATCH_MARKER = "rotationResizeRunsOnCaptureThread"
 COALESCING_MARKER = "rotationCallbacksOwnCaptureDimensions"
@@ -33,19 +34,10 @@ REGISTER_NEW = """        // Android 14+ reports the exact captured-content size
                 platformCaptureWidth = newWidth;
                 platformCaptureHeight = newHeight;
                 if (newWidth == width && newHeight == height) return;
-                synchronized (OrientationAwareScreenCapturer.this) {
-                    if (isDisposed || isStopped) return;
-                    OrientationAwareScreenCapturer.this.width = newWidth;
-                    OrientationAwareScreenCapturer.this.height = newHeight;
-                    OrientationAwareScreenCapturer.this.oldWidth = newWidth;
-                    OrientationAwareScreenCapturer.this.oldHeight = newHeight;
-                    if (surfaceTextureHelper == null || mediaProjection == null) return;
-                    if (virtualDisplay == null) {
-                        createVirtualDisplay();
-                    } else {
-                        resizeVirtualDisplay();
-                    }
-                }
+                // SurfaceTextureHelper allows only one frame in flight. Resizing
+                // VirtualDisplay during onFrame(), or while that frame is still
+                // retained, abandons the buffer and the Windows view goes black.
+                scheduleRotationResize(newWidth, newHeight);
             }
         };
         mediaProjection.registerCallback(registeredMediaProjectionCallback, surfaceTextureHelper.getHandler());"""
@@ -104,29 +96,10 @@ CHANGE_FORMAT_OLD = """            ThreadUtils.invokeAtFrontUninterruptibly(surf
                     }
                 }
             });"""
-CHANGE_FORMAT_NEW = """            // Keep VirtualDisplay and SurfaceTexture changes on the capture thread.
-            // Run inline when already on that thread; otherwise dispatch synchronously.
-            Runnable rotationResizeRunsOnCaptureThread = new Runnable() {
-                @Override
-                public void run() {
-                    if (surfaceTextureHelper == null || mediaProjection == null) {
-                        return;
-                    }
-
-                    if (virtualDisplay != null) {
-                        resizeVirtualDisplay();
-                    } else {
-                        createVirtualDisplay();
-                    }
-                }
-            };
-            if (Looper.myLooper() == surfaceTextureHelper.getHandler().getLooper()) {
-                rotationResizeRunsOnCaptureThread.run();
-            } else {
-                ThreadUtils.invokeAtFrontUninterruptibly(
-                        surfaceTextureHelper.getHandler(),
-                        rotationResizeRunsOnCaptureThread);
-            }"""
+CHANGE_FORMAT_NEW = """            // Do not resize inline. onFrame() runs while SurfaceTextureHelper
+            // still holds the current texture frame, and an immediate resize
+            // stops later frames after the phone or a video rotates.
+            scheduleRotationResize(width, height);"""
 ONFRAME_OLD = """        if (isDisposed || isStopped) return;
         this.isPortrait = isDeviceOrientationPortrait();
         final int max = Math.max(this.height, this.width);
@@ -199,7 +172,11 @@ ONFRAME_NEW = """        if (isDisposed || isStopped) return;
                             + "; frame=" + frame.getBuffer().getWidth() + "x"
                             + frame.getBuffer().getHeight()
                             + "; frames=" + numCapturedFrames);
-            changeCaptureFormat(newW, newH, 15);
+            // Deliver this frame before resizing. The helper cannot accept the
+            // next frame until this one is released.
+            capturerObserver.onFrameCaptured(frame);
+            scheduleRotationResize(newW, newH);
+            return;
         } else if (numCapturedFrames == 1 || numCapturedFrames % 120 == 0) {
             android.util.Log.i("InstantMirror.Capture",
                     timestamp() + " Captured frame #" + numCapturedFrames + " "
@@ -247,7 +224,7 @@ RESIZE_V1 = """    private void resizeVirtualDisplay() {
         }
     }"""
 RESIZE_NEW = """    private void resizeVirtualDisplay() {
-        // instantMirrorStableRotationResize:
+        // instantMirrorDeferredRotationResize:
         // Android 14+ allows only one VirtualDisplay per MediaProjection, so
         // rotation must resize the existing display. Detach the old Surface
         // before changing the SurfaceTexture buffer size, then attach a fresh
@@ -465,6 +442,10 @@ def ensure_rotation_fields(text):
     if "private volatile int platformCaptureWidth;" not in text:
         additions.append("    private volatile int platformCaptureWidth;")
         additions.append("    private volatile int platformCaptureHeight;")
+    if "private int pendingCaptureWidth;" not in text:
+        additions.append("    private int pendingCaptureWidth;")
+        additions.append("    private int pendingCaptureHeight;")
+        additions.append("    private int rotationResizeAttempts;")
     if additions:
         anchor = "    private MediaProjection.Callback registeredMediaProjectionCallback;\n"
         text = text.replace(anchor, anchor + "\n".join(additions) + "\n", 1)
@@ -478,16 +459,16 @@ def ensure_rotation_fields(text):
         if old not in text:
             raise SystemExit("Could not record MediaProjection captured-content size")
         text = text.replace(old, new, 1)
-    if "lastGoodCaptureWidth = width;" not in text:
-        old = """        android.util.Log.i("InstantMirror.Capture",
+    started = """        android.util.Log.i("InstantMirror.Capture",
                 timestamp() + " Capturer started at " + width + "x" + height);"""
-        new = """        lastGoodCaptureWidth = width;
+    started_with_size = """        lastGoodCaptureWidth = width;
         lastGoodCaptureHeight = height;
         android.util.Log.i("InstantMirror.Capture",
                 timestamp() + " Capturer started at " + width + "x" + height);"""
-        if old not in text:
-            raise SystemExit("Could not record the initial capture size")
-        text = text.replace(old, new, 1)
+    if started in text and started_with_size not in text:
+        text = text.replace(started, started_with_size, 1)
+    elif "Capturer started at" in text and started_with_size not in text:
+        raise SystemExit("Could not record the initial capture size")
     return text
 
 
@@ -508,6 +489,179 @@ def upgrade_v1_safe_resize_patch(text):
     return ensure_rotation_fields(text)
 
 
+DEFERRED_RESIZE_HELPERS = """    private void scheduleRotationResize(int newWidth, int newHeight) {
+        if (newWidth <= 0 || newHeight <= 0 || surfaceTextureHelper == null) return;
+        pendingCaptureWidth = newWidth;
+        pendingCaptureHeight = newHeight;
+        rotationResizeAttempts = 0;
+        android.util.Log.i("InstantMirror.Capture",
+                timestamp() + " Deferred rotation resize until the in-flight texture frame is released: "
+                        + width + "x" + height + " -> " + newWidth + "x" + newHeight
+                        + "; frames=" + numCapturedFrames);
+        surfaceTextureHelper.getHandler().removeCallbacks(applyPendingRotationResize);
+        surfaceTextureHelper.getHandler().post(applyPendingRotationResize);
+    }
+
+    private final Runnable applyPendingRotationResize = new Runnable() {
+        @Override
+        public void run() {
+            applyPendingRotationResize();
+        }
+    };
+
+    private void applyPendingRotationResize() {
+        // instantMirrorDeferredRotationResize:
+        // SurfaceTextureHelper delivers one texture frame at a time. onFrame()
+        // runs while that frame is still in use, and the MediaProjection resize
+        // callback can also arrive before the frame is released. Changing the
+        // VirtualDisplay Surface or buffer size in either window stops later
+        // frames, which paints the Windows receiver black after rotation.
+        if (isDisposed || isStopped || surfaceTextureHelper == null || mediaProjection == null) {
+            return;
+        }
+        final int newWidth = pendingCaptureWidth;
+        final int newHeight = pendingCaptureHeight;
+        if (newWidth <= 0 || newHeight <= 0) return;
+        if (surfaceTextureHelper.isTextureInUse() && rotationResizeAttempts < 40) {
+            rotationResizeAttempts++;
+            if (rotationResizeAttempts == 1 || rotationResizeAttempts % 10 == 0) {
+                android.util.Log.i("InstantMirror.Capture",
+                        timestamp() + " Waiting to resize capture until the current texture frame is released; attempt="
+                                + rotationResizeAttempts + "; frames=" + numCapturedFrames);
+            }
+            surfaceTextureHelper.getHandler().postDelayed(applyPendingRotationResize, 16);
+            return;
+        }
+        if (surfaceTextureHelper.isTextureInUse()) {
+            android.util.Log.w("InstantMirror.Capture",
+                    timestamp() + " Texture frame stayed in use; applying rotation resize anyway");
+        }
+        synchronized (OrientationAwareScreenCapturer.this) {
+            if (isDisposed || isStopped || surfaceTextureHelper == null || mediaProjection == null) {
+                return;
+            }
+            width = newWidth;
+            height = newHeight;
+            oldWidth = newWidth;
+            oldHeight = newHeight;
+            if (virtualDisplay == null) {
+                createVirtualDisplay();
+            } else if (newWidth != lastGoodCaptureWidth || newHeight != lastGoodCaptureHeight) {
+                resizeVirtualDisplay();
+            }
+        }
+    }
+
+"""
+
+STABLE_CALLBACK_RESIZE = """                if (newWidth == width && newHeight == height) return;
+                synchronized (OrientationAwareScreenCapturer.this) {
+                    if (isDisposed || isStopped) return;
+                    OrientationAwareScreenCapturer.this.width = newWidth;
+                    OrientationAwareScreenCapturer.this.height = newHeight;
+                    OrientationAwareScreenCapturer.this.oldWidth = newWidth;
+                    OrientationAwareScreenCapturer.this.oldHeight = newHeight;
+                    if (surfaceTextureHelper == null || mediaProjection == null) return;
+                    if (virtualDisplay == null) {
+                        createVirtualDisplay();
+                    } else {
+                        resizeVirtualDisplay();
+                    }
+                }"""
+
+STABLE_CALLBACK_SCHEDULE = """                if (newWidth == width && newHeight == height) return;
+                // SurfaceTextureHelper allows only one frame in flight. Resizing
+                // VirtualDisplay during onFrame(), or while that frame is still
+                // retained, abandons the buffer and the Windows view goes black.
+                scheduleRotationResize(newWidth, newHeight);"""
+
+STABLE_CHANGE_FORMAT = """            // Keep VirtualDisplay and SurfaceTexture changes on the capture thread.
+            // Run inline when already on that thread; otherwise dispatch synchronously.
+            Runnable rotationResizeRunsOnCaptureThread = new Runnable() {
+                @Override
+                public void run() {
+                    if (surfaceTextureHelper == null || mediaProjection == null) {
+                        return;
+                    }
+
+                    if (virtualDisplay != null) {
+                        resizeVirtualDisplay();
+                    } else {
+                        createVirtualDisplay();
+                    }
+                }
+            };
+            if (Looper.myLooper() == surfaceTextureHelper.getHandler().getLooper()) {
+                rotationResizeRunsOnCaptureThread.run();
+            } else {
+                ThreadUtils.invokeAtFrontUninterruptibly(
+                        surfaceTextureHelper.getHandler(),
+                        rotationResizeRunsOnCaptureThread);
+            }"""
+
+STABLE_ONFRAME_RESIZE = """            changeCaptureFormat(newW, newH, 15);
+        } else if (numCapturedFrames == 1 || numCapturedFrames % 120 == 0) {
+            android.util.Log.i("InstantMirror.Capture",
+                    timestamp() + " Captured frame #" + numCapturedFrames + " "
+                            + frame.getBuffer().getWidth() + "x"
+                            + frame.getBuffer().getHeight()
+                            + "; capture format " + width + "x" + height);
+        }
+        capturerObserver.onFrameCaptured(frame);"""
+
+DEFERRED_ONFRAME_RESIZE = """            // Deliver this frame before resizing. The helper cannot accept the
+            // next frame until this one is released.
+            capturerObserver.onFrameCaptured(frame);
+            scheduleRotationResize(newW, newH);
+            return;
+        } else if (numCapturedFrames == 1 || numCapturedFrames % 120 == 0) {
+            android.util.Log.i("InstantMirror.Capture",
+                    timestamp() + " Captured frame #" + numCapturedFrames + " "
+                            + frame.getBuffer().getWidth() + "x"
+                            + frame.getBuffer().getHeight()
+                            + "; capture format " + width + "x" + height);
+        }
+        capturerObserver.onFrameCaptured(frame);"""
+
+
+def ensure_deferred_resize(text):
+    text = ensure_rotation_fields(text)
+    if "private void scheduleRotationResize(" not in text:
+        anchor = "    private boolean isDeviceOrientationPortrait() {\n"
+        if anchor not in text:
+            raise SystemExit("Could not locate orientation helper for deferred rotation resize")
+        text = text.replace(anchor, DEFERRED_RESIZE_HELPERS + anchor, 1)
+    if STABLE_CALLBACK_RESIZE in text:
+        text = text.replace(STABLE_CALLBACK_RESIZE, STABLE_CALLBACK_SCHEDULE, 1)
+    if STABLE_CHANGE_FORMAT in text:
+        text = text.replace(STABLE_CHANGE_FORMAT, CHANGE_FORMAT_NEW, 1)
+    if STABLE_ONFRAME_RESIZE in text:
+        text = text.replace(STABLE_ONFRAME_RESIZE, DEFERRED_ONFRAME_RESIZE, 1)
+    stop_anchor = """        android.util.Log.i("InstantMirror.Capture",
+                timestamp() + " Capturer stopped after " + numCapturedFrames + " frames");
+"""
+    cancel_pending = """        android.util.Log.i("InstantMirror.Capture",
+                timestamp() + " Capturer stopped after " + numCapturedFrames + " frames");
+        if (surfaceTextureHelper != null) {
+            surfaceTextureHelper.getHandler().removeCallbacks(applyPendingRotationResize);
+        }
+"""
+    if "Capturer stopped after" in text and cancel_pending not in text:
+        if stop_anchor not in text:
+            raise SystemExit("Could not locate capturer stop log for deferred resize cleanup")
+        text = text.replace(stop_anchor, cancel_pending, 1)
+    if PREVIOUS_STABLE_PATCH_MARKER in text:
+        text = text.replace(PREVIOUS_STABLE_PATCH_MARKER, PATCH_MARKER)
+    return text
+
+
+def upgrade_stable_rotation_patch(text):
+    """Upgrade the 1.0.27 cache that still resizes while a frame is in flight."""
+    if "scheduleRotationResize" in text and PATCH_MARKER in text:
+        return text
+    return ensure_deferred_resize(ensure_helpers(text))
+
+
 def assert_patched(text):
     required = [
         PATCH_MARKER,
@@ -518,6 +672,11 @@ def assert_patched(text):
         "platformCaptureWidth",
         "Ignoring stale display metrics after platform resize",
         "Restored VirtualDisplay Surface at",
+        "scheduleRotationResize",
+        "isTextureInUse",
+        "Deferred rotation resize until the in-flight texture frame is released",
+        "lastGoodCaptureWidth = width;",
+        "removeCallbacks(applyPendingRotationResize)",
     ]
     missing = [item for item in required if item not in text]
     if missing:
@@ -535,18 +694,31 @@ def main():
     source = package / RELATIVE_SOURCE
     text = source.read_text(encoding="utf-8")
     if PATCH_MARKER in text:
+        repaired = ensure_deferred_resize(text)
+        if repaired != text:
+            assert_patched(repaired)
+            source.write_text(repaired, encoding="utf-8")
+            print(f"Repaired cached Android rotation patch in {source}")
+            return
         print("flutter_webrtc Android rotation patch already applied")
         return
 
+    if PREVIOUS_STABLE_PATCH_MARKER in text:
+        text = upgrade_stable_rotation_patch(text)
+        assert_patched(text)
+        source.write_text(text, encoding="utf-8")
+        print(f"Upgraded cached Android rotation patch in {source}")
+        return
+
     if PREVIOUS_SAFE_PATCH_MARKER in text:
-        text = upgrade_v1_safe_resize_patch(text)
+        text = ensure_deferred_resize(upgrade_v1_safe_resize_patch(text))
         assert_patched(text)
         source.write_text(text, encoding="utf-8")
         print(f"Upgraded cached Android rotation patch in {source}")
         return
 
     if PREVIOUS_PATCH_MARKER in text:
-        text = upgrade_previous_patch(text)
+        text = ensure_deferred_resize(upgrade_previous_patch(text))
         assert_patched(text)
         source.write_text(text, encoding="utf-8")
         print(f"Upgraded cached Android rotation patch in {source}")
@@ -587,7 +759,10 @@ def main():
         + "    private int lastGoodCaptureWidth;\n"
         + "    private int lastGoodCaptureHeight;\n"
         + "    private volatile int platformCaptureWidth;\n"
-        + "    private volatile int platformCaptureHeight;\n",
+        + "    private volatile int platformCaptureHeight;\n"
+        + "    private int pendingCaptureWidth;\n"
+        + "    private int pendingCaptureHeight;\n"
+        + "    private int rotationResizeAttempts;\n",
         1,
     )
 
@@ -661,7 +836,7 @@ def main():
 """ + orientation_anchor,
         1,
     )
-    text = ensure_helpers(text)
+    text = ensure_deferred_resize(ensure_helpers(text))
     assert_patched(text)
 
     source.write_text(text, encoding="utf-8")
