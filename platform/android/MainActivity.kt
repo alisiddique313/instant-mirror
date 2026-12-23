@@ -34,5 +34,26 @@ class MainActivity : FlutterActivity() {
                 else -> result.notImplemented()
             }
         }
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "instant_mirror/capture_logs"
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "drain" -> {
+                    try {
+                        val capturer = Class.forName(
+                            "com.cloudwebrtc.webrtc.OrientationAwareScreenCapturer"
+                        )
+                        val logs = capturer
+                            .getMethod("drainInstantMirrorCaptureLogs")
+                            .invoke(null)
+                        result.success(logs)
+                    } catch (error: Exception) {
+                        result.success(emptyList<String>())
+                    }
+                }
+                else -> result.notImplemented()
+            }
+        }
     }
 }

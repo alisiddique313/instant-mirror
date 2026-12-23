@@ -7,6 +7,7 @@ RELATIVE_SOURCE = Path(
     "android/src/main/java/com/cloudwebrtc/webrtc/OrientationAwareScreenCapturer.java"
 )
 PATCH_MARKER = "instantMirrorDeferredRotationResize"
+DIAGNOSTICS_MARKER = "instantMirrorRotationDiagnostics"
 PREVIOUS_STABLE_PATCH_MARKER = "instantMirrorStableRotationResize"
 PREVIOUS_SAFE_PATCH_MARKER = "instantMirrorSafeVirtualDisplayResize"
 PREVIOUS_PATCH_MARKER = "rotationResizeRunsOnCaptureThread"
@@ -172,17 +173,29 @@ ONFRAME_NEW = """        if (isDisposed || isStopped) return;
                             + "; frame=" + frame.getBuffer().getWidth() + "x"
                             + frame.getBuffer().getHeight()
                             + "; frames=" + numCapturedFrames);
+            rotationDiagnosticFramesRemaining = 45;
             // Deliver this frame before resizing. The helper cannot accept the
             // next frame until this one is released.
             capturerObserver.onFrameCaptured(frame);
             scheduleRotationResize(newW, newH);
             return;
-        } else if (numCapturedFrames == 1 || numCapturedFrames % 120 == 0) {
+        } else if (rotationDiagnosticFramesRemaining > 0
+                || numCapturedFrames == 1
+                || numCapturedFrames % 30 == 0) {
+            if (rotationDiagnosticFramesRemaining > 0) {
+                rotationDiagnosticFramesRemaining--;
+            }
             android.util.Log.i("InstantMirror.Capture",
                     timestamp() + " Captured frame #" + numCapturedFrames + " "
                             + frame.getBuffer().getWidth() + "x"
                             + frame.getBuffer().getHeight()
-                            + "; capture format " + width + "x" + height);
+                            + "; rotated=" + frame.getRotatedWidth() + "x"
+                            + frame.getRotatedHeight()
+                            + "; capture format " + width + "x" + height
+                            + "; pending=" + pendingCaptureWidth + "x" + pendingCaptureHeight
+                            + "; textureInUse=" + (surfaceTextureHelper != null
+                                    && surfaceTextureHelper.isTextureInUse())
+                            + "; remainingDiag=" + rotationDiagnosticFramesRemaining);
         }
         capturerObserver.onFrameCaptured(frame);"""
 RESIZE_OLD = """    private void resizeVirtualDisplay() {
@@ -446,6 +459,8 @@ def ensure_rotation_fields(text):
         additions.append("    private int pendingCaptureWidth;")
         additions.append("    private int pendingCaptureHeight;")
         additions.append("    private int rotationResizeAttempts;")
+    if "private int rotationDiagnosticFramesRemaining;" not in text:
+        additions.append("    private int rotationDiagnosticFramesRemaining;")
     if additions:
         anchor = "    private MediaProjection.Callback registeredMediaProjectionCallback;\n"
         text = text.replace(anchor, anchor + "\n".join(additions) + "\n", 1)
@@ -459,15 +474,30 @@ def ensure_rotation_fields(text):
         if old not in text:
             raise SystemExit("Could not record MediaProjection captured-content size")
         text = text.replace(old, new, 1)
-    started = """        android.util.Log.i("InstantMirror.Capture",
-                timestamp() + " Capturer started at " + width + "x" + height);"""
-    started_with_size = """        lastGoodCaptureWidth = width;
+    started_variants = [
+        (
+            """        android.util.Log.i("InstantMirror.Capture",
+                timestamp() + " Capturer started at " + width + "x" + height);""",
+            """        lastGoodCaptureWidth = width;
         lastGoodCaptureHeight = height;
         android.util.Log.i("InstantMirror.Capture",
-                timestamp() + " Capturer started at " + width + "x" + height);"""
-    if started in text and started_with_size not in text:
-        text = text.replace(started, started_with_size, 1)
-    elif "Capturer started at" in text and started_with_size not in text:
+                timestamp() + " Capturer started at " + width + "x" + height);""",
+        ),
+        (
+            """        instantMirrorCaptureLog(
+                timestamp() + " Capturer started at " + width + "x" + height);""",
+            """        lastGoodCaptureWidth = width;
+        lastGoodCaptureHeight = height;
+        instantMirrorCaptureLog(
+                timestamp() + " Capturer started at " + width + "x" + height);""",
+        ),
+    ]
+    if "lastGoodCaptureWidth = width;" in text and "Capturer started at" in text:
+        return text
+    for started, started_with_size in started_variants:
+        if started in text and started_with_size not in text:
+            return text.replace(started, started_with_size, 1)
+    if "Capturer started at" in text and "lastGoodCaptureWidth = width;" not in text:
         raise SystemExit("Could not record the initial capture size")
     return text
 
@@ -490,14 +520,22 @@ def upgrade_v1_safe_resize_patch(text):
 
 
 DEFERRED_RESIZE_HELPERS = """    private void scheduleRotationResize(int newWidth, int newHeight) {
+        // instantMirrorRotationDiagnostics:
         if (newWidth <= 0 || newHeight <= 0 || surfaceTextureHelper == null) return;
+        final int previousAttempts = rotationResizeAttempts;
+        final int previousPendingWidth = pendingCaptureWidth;
+        final int previousPendingHeight = pendingCaptureHeight;
         pendingCaptureWidth = newWidth;
         pendingCaptureHeight = newHeight;
         rotationResizeAttempts = 0;
+        rotationDiagnosticFramesRemaining = 45;
         android.util.Log.i("InstantMirror.Capture",
                 timestamp() + " Deferred rotation resize until the in-flight texture frame is released: "
                         + width + "x" + height + " -> " + newWidth + "x" + newHeight
-                        + "; frames=" + numCapturedFrames);
+                        + "; frames=" + numCapturedFrames
+                        + "; textureInUse=" + surfaceTextureHelper.isTextureInUse()
+                        + "; previousPending=" + previousPendingWidth + "x" + previousPendingHeight
+                        + "; rotationResizeAttempts reset from " + previousAttempts + " to 0");
         surfaceTextureHelper.getHandler().removeCallbacks(applyPendingRotationResize);
         surfaceTextureHelper.getHandler().post(applyPendingRotationResize);
     }
@@ -527,15 +565,26 @@ DEFERRED_RESIZE_HELPERS = """    private void scheduleRotationResize(int newWidt
             if (rotationResizeAttempts == 1 || rotationResizeAttempts % 10 == 0) {
                 android.util.Log.i("InstantMirror.Capture",
                         timestamp() + " Waiting to resize capture until the current texture frame is released; attempt="
-                                + rotationResizeAttempts + "; frames=" + numCapturedFrames);
+                                + rotationResizeAttempts + "; frames=" + numCapturedFrames
+                                + "; pending=" + newWidth + "x" + newHeight
+                                + "; textureInUse=true");
             }
             surfaceTextureHelper.getHandler().postDelayed(applyPendingRotationResize, 16);
             return;
         }
         if (surfaceTextureHelper.isTextureInUse()) {
             android.util.Log.w("InstantMirror.Capture",
-                    timestamp() + " Texture frame stayed in use; applying rotation resize anyway");
+                    timestamp() + " Texture frame stayed in use; applying rotation resize anyway"
+                            + "; attempts=" + rotationResizeAttempts
+                            + "; pending=" + newWidth + "x" + newHeight);
         }
+        android.util.Log.i("InstantMirror.Capture",
+                timestamp() + " Applying deferred rotation resize: "
+                        + width + "x" + height + " -> " + newWidth + "x" + newHeight
+                        + "; lastGood=" + lastGoodCaptureWidth + "x" + lastGoodCaptureHeight
+                        + "; textureInUse=" + surfaceTextureHelper.isTextureInUse()
+                        + "; attempts=" + rotationResizeAttempts
+                        + "; frames=" + numCapturedFrames);
         synchronized (OrientationAwareScreenCapturer.this) {
             if (isDisposed || isStopped || surfaceTextureHelper == null || mediaProjection == null) {
                 return;
@@ -548,6 +597,10 @@ DEFERRED_RESIZE_HELPERS = """    private void scheduleRotationResize(int newWidt
                 createVirtualDisplay();
             } else if (newWidth != lastGoodCaptureWidth || newHeight != lastGoodCaptureHeight) {
                 resizeVirtualDisplay();
+            } else {
+                android.util.Log.i("InstantMirror.Capture",
+                        timestamp() + " Skipped VirtualDisplay resize because capture is already "
+                                + lastGoodCaptureWidth + "x" + lastGoodCaptureHeight);
             }
         }
     }
@@ -623,6 +676,204 @@ DEFERRED_ONFRAME_RESIZE = """            // Deliver this frame before resizing. 
         }
         capturerObserver.onFrameCaptured(frame);"""
 
+CURRENT_SCHEDULE_RESIZE = """    private void scheduleRotationResize(int newWidth, int newHeight) {
+        if (newWidth <= 0 || newHeight <= 0 || surfaceTextureHelper == null) return;
+        pendingCaptureWidth = newWidth;
+        pendingCaptureHeight = newHeight;
+        rotationResizeAttempts = 0;
+        android.util.Log.i("InstantMirror.Capture",
+                timestamp() + " Deferred rotation resize until the in-flight texture frame is released: "
+                        + width + "x" + height + " -> " + newWidth + "x" + newHeight
+                        + "; frames=" + numCapturedFrames);
+        surfaceTextureHelper.getHandler().removeCallbacks(applyPendingRotationResize);
+        surfaceTextureHelper.getHandler().post(applyPendingRotationResize);
+    }"""
+
+DIAGNOSTIC_SCHEDULE_RESIZE = """    private void scheduleRotationResize(int newWidth, int newHeight) {
+        // instantMirrorRotationDiagnostics:
+        if (newWidth <= 0 || newHeight <= 0 || surfaceTextureHelper == null) return;
+        final int previousAttempts = rotationResizeAttempts;
+        final int previousPendingWidth = pendingCaptureWidth;
+        final int previousPendingHeight = pendingCaptureHeight;
+        pendingCaptureWidth = newWidth;
+        pendingCaptureHeight = newHeight;
+        rotationResizeAttempts = 0;
+        rotationDiagnosticFramesRemaining = 45;
+        android.util.Log.i("InstantMirror.Capture",
+                timestamp() + " Deferred rotation resize until the in-flight texture frame is released: "
+                        + width + "x" + height + " -> " + newWidth + "x" + newHeight
+                        + "; frames=" + numCapturedFrames
+                        + "; textureInUse=" + surfaceTextureHelper.isTextureInUse()
+                        + "; previousPending=" + previousPendingWidth + "x" + previousPendingHeight
+                        + "; rotationResizeAttempts reset from " + previousAttempts + " to 0");
+        surfaceTextureHelper.getHandler().removeCallbacks(applyPendingRotationResize);
+        surfaceTextureHelper.getHandler().post(applyPendingRotationResize);
+    }"""
+
+CURRENT_APPLY_WAIT = """            if (rotationResizeAttempts == 1 || rotationResizeAttempts % 10 == 0) {
+                android.util.Log.i("InstantMirror.Capture",
+                        timestamp() + " Waiting to resize capture until the current texture frame is released; attempt="
+                                + rotationResizeAttempts + "; frames=" + numCapturedFrames);
+            }
+            surfaceTextureHelper.getHandler().postDelayed(applyPendingRotationResize, 16);
+            return;
+        }
+        if (surfaceTextureHelper.isTextureInUse()) {
+            android.util.Log.w("InstantMirror.Capture",
+                    timestamp() + " Texture frame stayed in use; applying rotation resize anyway");
+        }
+        synchronized (OrientationAwareScreenCapturer.this) {"""
+
+DIAGNOSTIC_APPLY_WAIT = """            if (rotationResizeAttempts == 1 || rotationResizeAttempts % 10 == 0) {
+                android.util.Log.i("InstantMirror.Capture",
+                        timestamp() + " Waiting to resize capture until the current texture frame is released; attempt="
+                                + rotationResizeAttempts + "; frames=" + numCapturedFrames
+                                + "; pending=" + newWidth + "x" + newHeight
+                                + "; textureInUse=true");
+            }
+            surfaceTextureHelper.getHandler().postDelayed(applyPendingRotationResize, 16);
+            return;
+        }
+        if (surfaceTextureHelper.isTextureInUse()) {
+            android.util.Log.w("InstantMirror.Capture",
+                    timestamp() + " Texture frame stayed in use; applying rotation resize anyway"
+                            + "; attempts=" + rotationResizeAttempts
+                            + "; pending=" + newWidth + "x" + newHeight);
+        }
+        android.util.Log.i("InstantMirror.Capture",
+                timestamp() + " Applying deferred rotation resize: "
+                        + width + "x" + height + " -> " + newWidth + "x" + newHeight
+                        + "; lastGood=" + lastGoodCaptureWidth + "x" + lastGoodCaptureHeight
+                        + "; textureInUse=" + surfaceTextureHelper.isTextureInUse()
+                        + "; attempts=" + rotationResizeAttempts
+                        + "; frames=" + numCapturedFrames);
+        synchronized (OrientationAwareScreenCapturer.this) {"""
+
+CURRENT_APPLY_SKIP = """            if (virtualDisplay == null) {
+                createVirtualDisplay();
+            } else if (newWidth != lastGoodCaptureWidth || newHeight != lastGoodCaptureHeight) {
+                resizeVirtualDisplay();
+            }
+        }
+    }"""
+
+DIAGNOSTIC_APPLY_SKIP = """            if (virtualDisplay == null) {
+                createVirtualDisplay();
+            } else if (newWidth != lastGoodCaptureWidth || newHeight != lastGoodCaptureHeight) {
+                resizeVirtualDisplay();
+            } else {
+                android.util.Log.i("InstantMirror.Capture",
+                        timestamp() + " Skipped VirtualDisplay resize because capture is already "
+                                + lastGoodCaptureWidth + "x" + lastGoodCaptureHeight);
+            }
+        }
+    }"""
+
+CURRENT_ONFRAME_ROTATION = """            scheduleRotationResize(newW, newH);
+            return;
+        } else if (numCapturedFrames == 1 || numCapturedFrames % 120 == 0) {
+            android.util.Log.i("InstantMirror.Capture",
+                    timestamp() + " Captured frame #" + numCapturedFrames + " "
+                            + frame.getBuffer().getWidth() + "x"
+                            + frame.getBuffer().getHeight()
+                            + "; capture format " + width + "x" + height);
+        }"""
+
+DIAGNOSTIC_ONFRAME_ROTATION = """            rotationDiagnosticFramesRemaining = 45;
+            scheduleRotationResize(newW, newH);
+            return;
+        } else if (rotationDiagnosticFramesRemaining > 0
+                || numCapturedFrames == 1
+                || numCapturedFrames % 30 == 0) {
+            if (rotationDiagnosticFramesRemaining > 0) {
+                rotationDiagnosticFramesRemaining--;
+            }
+            android.util.Log.i("InstantMirror.Capture",
+                    timestamp() + " Captured frame #" + numCapturedFrames + " "
+                            + frame.getBuffer().getWidth() + "x"
+                            + frame.getBuffer().getHeight()
+                            + "; rotated=" + frame.getRotatedWidth() + "x"
+                            + frame.getRotatedHeight()
+                            + "; capture format " + width + "x" + height
+                            + "; pending=" + pendingCaptureWidth + "x" + pendingCaptureHeight
+                            + "; textureInUse=" + (surfaceTextureHelper != null
+                                    && surfaceTextureHelper.isTextureInUse())
+                            + "; remainingDiag=" + rotationDiagnosticFramesRemaining);
+        }"""
+
+
+CAPTURE_LOG_HELPERS = """    private static final java.util.ArrayList<String> INSTANT_MIRROR_CAPTURE_LOGS =
+            new java.util.ArrayList<String>();
+
+    public static java.util.ArrayList<String> drainInstantMirrorCaptureLogs() {
+        synchronized (INSTANT_MIRROR_CAPTURE_LOGS) {
+            java.util.ArrayList<String> copy =
+                    new java.util.ArrayList<String>(INSTANT_MIRROR_CAPTURE_LOGS);
+            INSTANT_MIRROR_CAPTURE_LOGS.clear();
+            return copy;
+        }
+    }
+
+    private static void rememberCaptureLog(String message) {
+        synchronized (INSTANT_MIRROR_CAPTURE_LOGS) {
+            INSTANT_MIRROR_CAPTURE_LOGS.add(message);
+            while (INSTANT_MIRROR_CAPTURE_LOGS.size() > 300) {
+                INSTANT_MIRROR_CAPTURE_LOGS.remove(0);
+            }
+        }
+    }
+
+    private void instantMirrorCaptureLog(String message) {
+        android.util.Log.i("InstantMirror.Capture", message);
+        rememberCaptureLog(message);
+    }
+
+    private void instantMirrorCaptureWarn(String message) {
+        android.util.Log.w("InstantMirror.Capture", message);
+        rememberCaptureLog(message);
+    }
+
+    private void instantMirrorCaptureError(String message, Throwable error) {
+        android.util.Log.e("InstantMirror.Capture", message, error);
+        rememberCaptureLog(message + "; error=" + error);
+    }
+
+"""
+
+
+def ensure_rotation_diagnostics(text):
+    text = ensure_rotation_fields(text)
+    if CURRENT_SCHEDULE_RESIZE in text:
+        text = text.replace(CURRENT_SCHEDULE_RESIZE, DIAGNOSTIC_SCHEDULE_RESIZE, 1)
+    if CURRENT_APPLY_WAIT in text:
+        text = text.replace(CURRENT_APPLY_WAIT, DIAGNOSTIC_APPLY_WAIT, 1)
+    if CURRENT_APPLY_SKIP in text:
+        text = text.replace(CURRENT_APPLY_SKIP, DIAGNOSTIC_APPLY_SKIP, 1)
+    if CURRENT_ONFRAME_ROTATION in text:
+        text = text.replace(CURRENT_ONFRAME_ROTATION, DIAGNOSTIC_ONFRAME_ROTATION, 1)
+    if "drainInstantMirrorCaptureLogs" not in text:
+        text = text.replace(
+            'android.util.Log.i("InstantMirror.Capture",',
+            "instantMirrorCaptureLog(",
+        )
+        text = text.replace(
+            'android.util.Log.w("InstantMirror.Capture",',
+            "instantMirrorCaptureWarn(",
+        )
+        text = text.replace(
+            'android.util.Log.e("InstantMirror.Capture",',
+            "instantMirrorCaptureError(",
+        )
+        anchor = "    private boolean isDeviceOrientationPortrait() {\n"
+        if anchor not in text:
+            raise SystemExit("Could not locate orientation helper for capture log bridge")
+        text = text.replace(anchor, CAPTURE_LOG_HELPERS + anchor, 1)
+    if DIAGNOSTICS_MARKER not in text:
+        raise SystemExit("Could not add Android rotation pipeline diagnostics")
+    if "drainInstantMirrorCaptureLogs" not in text:
+        raise SystemExit("Could not add Android capture log bridge")
+    return text
+
 
 def ensure_deferred_resize(text):
     text = ensure_rotation_fields(text)
@@ -637,19 +888,38 @@ def ensure_deferred_resize(text):
         text = text.replace(STABLE_CHANGE_FORMAT, CHANGE_FORMAT_NEW, 1)
     if STABLE_ONFRAME_RESIZE in text:
         text = text.replace(STABLE_ONFRAME_RESIZE, DEFERRED_ONFRAME_RESIZE, 1)
-    stop_anchor = """        android.util.Log.i("InstantMirror.Capture",
+    stop_anchors = [
+        """        android.util.Log.i("InstantMirror.Capture",
                 timestamp() + " Capturer stopped after " + numCapturedFrames + " frames");
-"""
-    cancel_pending = """        android.util.Log.i("InstantMirror.Capture",
+""",
+        """        instantMirrorCaptureLog(
+                timestamp() + " Capturer stopped after " + numCapturedFrames + " frames");
+""",
+    ]
+    cancel_pending_blocks = [
+        """        android.util.Log.i("InstantMirror.Capture",
                 timestamp() + " Capturer stopped after " + numCapturedFrames + " frames");
         if (surfaceTextureHelper != null) {
             surfaceTextureHelper.getHandler().removeCallbacks(applyPendingRotationResize);
         }
-"""
-    if "Capturer stopped after" in text and cancel_pending not in text:
-        if stop_anchor not in text:
+""",
+        """        instantMirrorCaptureLog(
+                timestamp() + " Capturer stopped after " + numCapturedFrames + " frames");
+        if (surfaceTextureHelper != null) {
+            surfaceTextureHelper.getHandler().removeCallbacks(applyPendingRotationResize);
+        }
+""",
+    ]
+    if "Capturer stopped after" in text and not any(
+            block in text for block in cancel_pending_blocks):
+        replaced = False
+        for stop_anchor, cancel_pending in zip(stop_anchors, cancel_pending_blocks):
+            if stop_anchor in text:
+                text = text.replace(stop_anchor, cancel_pending, 1)
+                replaced = True
+                break
+        if not replaced:
             raise SystemExit("Could not locate capturer stop log for deferred resize cleanup")
-        text = text.replace(stop_anchor, cancel_pending, 1)
     if PREVIOUS_STABLE_PATCH_MARKER in text:
         text = text.replace(PREVIOUS_STABLE_PATCH_MARKER, PATCH_MARKER)
     return text
@@ -677,6 +947,11 @@ def assert_patched(text):
         "Deferred rotation resize until the in-flight texture frame is released",
         "lastGoodCaptureWidth = width;",
         "removeCallbacks(applyPendingRotationResize)",
+        DIAGNOSTICS_MARKER,
+        "rotationResizeAttempts reset from",
+        "Applying deferred rotation resize",
+        "rotationDiagnosticFramesRemaining",
+        "drainInstantMirrorCaptureLogs",
     ]
     missing = [item for item in required if item not in text]
     if missing:
@@ -694,7 +969,7 @@ def main():
     source = package / RELATIVE_SOURCE
     text = source.read_text(encoding="utf-8")
     if PATCH_MARKER in text:
-        repaired = ensure_deferred_resize(text)
+        repaired = ensure_rotation_diagnostics(ensure_deferred_resize(text))
         if repaired != text:
             assert_patched(repaired)
             source.write_text(repaired, encoding="utf-8")
@@ -704,21 +979,23 @@ def main():
         return
 
     if PREVIOUS_STABLE_PATCH_MARKER in text:
-        text = upgrade_stable_rotation_patch(text)
+        text = ensure_rotation_diagnostics(upgrade_stable_rotation_patch(text))
         assert_patched(text)
         source.write_text(text, encoding="utf-8")
         print(f"Upgraded cached Android rotation patch in {source}")
         return
 
     if PREVIOUS_SAFE_PATCH_MARKER in text:
-        text = ensure_deferred_resize(upgrade_v1_safe_resize_patch(text))
+        text = ensure_rotation_diagnostics(
+            ensure_deferred_resize(upgrade_v1_safe_resize_patch(text))
+        )
         assert_patched(text)
         source.write_text(text, encoding="utf-8")
         print(f"Upgraded cached Android rotation patch in {source}")
         return
 
     if PREVIOUS_PATCH_MARKER in text:
-        text = ensure_deferred_resize(upgrade_previous_patch(text))
+        text = ensure_rotation_diagnostics(ensure_deferred_resize(upgrade_previous_patch(text)))
         assert_patched(text)
         source.write_text(text, encoding="utf-8")
         print(f"Upgraded cached Android rotation patch in {source}")
@@ -762,7 +1039,8 @@ def main():
         + "    private volatile int platformCaptureHeight;\n"
         + "    private int pendingCaptureWidth;\n"
         + "    private int pendingCaptureHeight;\n"
-        + "    private int rotationResizeAttempts;\n",
+        + "    private int rotationResizeAttempts;\n"
+        + "    private int rotationDiagnosticFramesRemaining;\n",
         1,
     )
 
@@ -836,7 +1114,7 @@ def main():
 """ + orientation_anchor,
         1,
     )
-    text = ensure_deferred_resize(ensure_helpers(text))
+    text = ensure_rotation_diagnostics(ensure_deferred_resize(ensure_helpers(text)))
     assert_patched(text)
 
     source.write_text(text, encoding="utf-8")

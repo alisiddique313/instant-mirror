@@ -81,9 +81,12 @@ class _HomePageState extends State<HomePage> {
     final log = _mirror?.diagnosticLog ?? '';
     await Clipboard.setData(ClipboardData(text: log));
     if (mounted) {
+      final path = _mirror?.diagnosticFilePath;
       setState(() => _status = log.isEmpty
           ? 'No mirror diagnostics have been recorded yet.'
-          : 'Diagnostics copied. Paste them into ChatGPT for review.');
+          : path == null
+              ? 'Diagnostics copied. Paste them into ChatGPT for review.'
+              : 'Diagnostics copied. Saved to $path');
     }
   }
 
@@ -254,9 +257,18 @@ class _HomePageState extends State<HomePage> {
           color: Colors.black,
           alignment: Alignment.center,
           child: _mirror != null && _rendererReady
-              ? RTCVideoView(
-                  _mirror!.renderer,
-                  objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
+              ? LayoutBuilder(
+                  builder: (context, constraints) {
+                    _mirror!.noteVideoViewSize(
+                      constraints.maxWidth,
+                      constraints.maxHeight,
+                    );
+                    return RTCVideoView(
+                      _mirror!.renderer,
+                      objectFit:
+                          RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
+                    );
+                  },
                 )
               : const Text(
                   'Waiting for your phone to connect…',
