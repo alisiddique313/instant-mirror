@@ -27,27 +27,103 @@ class WebRtcMirrorController {
   final List<String> _diagnosticEntries = [];
   int _lastRendererWidth = 0;
   int _lastRendererHeight = 0;
+  double? _videoViewWidth;
+  double? _videoViewHeight;
   Future<void>? _screenShareStartFuture;
   Timer? _videoWatchdog;
+  Timer? _captureLogTimer;
   MediaStreamTrack? _remoteVideoTrack;
   bool _videoWatchdogCheckInFlight = false;
   int? _lastDecodedVideoFrames;
   int? _lastEncodedVideoFrames;
+  int? _lastPipelineFrameWidth;
+  int? _lastPipelineFrameHeight;
   DateTime? _lastDecodedFrameAt;
   DateTime? _lastEncodedFrameAt;
   DateTime? _lastRendererEventAt;
+  File? _diagnosticFile;
+  int _forwardedDiagnosticCount = 0;
+  static const MethodChannel _captureLogChannel =
+      MethodChannel('instant_mirror/capture_logs');
 
   String get diagnosticLog => _diagnosticEntries.join('\n');
+  String? get diagnosticFilePath => _diagnosticFile?.path;
 
-  void _logDiagnostic(String event) {
+  void noteVideoViewSize(double width, double height) {
+    if (_videoViewWidth == width && _videoViewHeight == height) {
+      return;
+    }
+    _videoViewWidth = width;
+    _videoViewHeight = height;
+    _logDiagnostic(
+      'Video widget size ${width.toStringAsFixed(1)}x${height.toStringAsFixed(1)}; renderer=${renderer.videoWidth}x${renderer.videoHeight}; rotation=${renderer.value.rotation}; texture=${renderer.textureId}; renderVideo=${renderer.renderVideo}',
+    );
+  }
+
+  void _logDiagnostic(String event, {bool forwardToPeer = true}) {
     final elapsed = _diagnosticClock?.elapsedMilliseconds;
     final prefix = elapsed == null ? '' : '+${elapsed}ms ';
     final message = '${DateTime.now().toIso8601String()} $prefix$event';
     _diagnosticEntries.add(message);
-    if (_diagnosticEntries.length > 200) {
-      _diagnosticEntries.removeRange(0, _diagnosticEntries.length - 200);
+    if (_diagnosticEntries.length > 400) {
+      _diagnosticEntries.removeRange(0, _diagnosticEntries.length - 400);
     }
     developer.log(message, name: 'InstantMirror.Diagnostics');
+    unawaited(_persistDiagnostics());
+    if (forwardToPeer && Platform.isAndroid) {
+      _forwardedDiagnosticCount++;
+      if (_forwardedDiagnosticCount <= 80 ||
+          event.startsWith('Video pipeline:') ||
+          event.startsWith('Video watchdog:') ||
+          event.contains('rotation') ||
+          event.contains('resize') ||
+          event.contains('frame')) {
+        _connection.send({
+          'type': 'diagnostics',
+          'source': 'android',
+          'event': message,
+        });
+      }
+    }
+  }
+
+  Future<void> _persistDiagnostics() async {
+    final file = _diagnosticFile;
+    if (file == null) {
+      return;
+    }
+    try {
+      await file.writeAsString(diagnosticLog, flush: true);
+    } on Object {
+      // Diagnostics must never interrupt an active mirroring session.
+    }
+  }
+
+  Future<void> _prepareDiagnosticFile() async {
+    try {
+      final Directory directory;
+      if (Platform.isWindows) {
+        final appData = Platform.environment['APPDATA'];
+        if (appData == null || appData.isEmpty) {
+          return;
+        }
+        directory = Directory(
+          '$appData\\com.alisiddique\\instant_mirror',
+        );
+      } else {
+        directory = Directory('${Directory.systemTemp.path}/instant_mirror');
+      }
+      await directory.create(recursive: true);
+      _diagnosticFile = File(
+          '${directory.path}${Platform.pathSeparator}mirror-diagnostics.log');
+      _logDiagnostic('Diagnostic log file: ${_diagnosticFile!.path}',
+          forwardToPeer: false);
+    } on Object catch (error) {
+      developer.log(
+        'Could not prepare diagnostic log file: $error',
+        name: 'InstantMirror.Diagnostics',
+      );
+    }
   }
 
   bool get isRunning => _started;
@@ -58,6 +134,7 @@ class WebRtcMirrorController {
     }
     await _renderer.initialize();
     _diagnosticClock ??= Stopwatch()..start();
+    await _prepareDiagnosticFile();
     _configureRendererCallbacks(_renderer);
     _initialized = true;
     _logDiagnostic(
@@ -141,11 +218,41 @@ class WebRtcMirrorController {
     _lastDecodedFrameAt = DateTime.now();
     _lastEncodedFrameAt = DateTime.now();
     _logDiagnostic(
-      'Video watchdog started; checking capture/encode and inbound decode progress every 3 seconds',
+      'Video watchdog started; checking capture/encode and inbound decode progress every 1 second',
     );
-    _videoWatchdog = Timer.periodic(const Duration(seconds: 3), (_) {
+    _videoWatchdog = Timer.periodic(const Duration(seconds: 1), (_) {
+      unawaited(_drainCaptureLogs());
       unawaited(_checkIncomingVideoProgress());
     });
+  }
+
+  void _startCaptureLogForwarding() {
+    if (!Platform.isAndroid) {
+      return;
+    }
+    _captureLogTimer?.cancel();
+    _captureLogTimer = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      unawaited(_drainCaptureLogs());
+    });
+    unawaited(_drainCaptureLogs());
+  }
+
+  Future<void> _drainCaptureLogs() async {
+    if (!Platform.isAndroid) {
+      return;
+    }
+    try {
+      final logs =
+          await _captureLogChannel.invokeMethod<List<dynamic>>('drain');
+      if (logs == null || logs.isEmpty) {
+        return;
+      }
+      for (final entry in logs) {
+        _logDiagnostic('Capture: $entry');
+      }
+    } on Object {
+      // Capture logs are diagnostic only and must not interrupt mirroring.
+    }
   }
 
   Future<void> _checkIncomingVideoProgress() async {
@@ -214,8 +321,19 @@ class WebRtcMirrorController {
           ? _captureStream!.getVideoTracks().first
           : null;
       final lastRendererEvent = _lastRendererEventAt;
+      final pipelineWidth = frameWidth ?? renderer.videoWidth;
+      final pipelineHeight = frameHeight ?? renderer.videoHeight;
+      if (_lastPipelineFrameWidth != null &&
+          (pipelineWidth != _lastPipelineFrameWidth ||
+              pipelineHeight != _lastPipelineFrameHeight)) {
+        _logDiagnostic(
+          'Video frame size changed: ${_lastPipelineFrameWidth}x$_lastPipelineFrameHeight -> ${pipelineWidth}x$pipelineHeight; renderer=${renderer.videoWidth}x${renderer.videoHeight}; rotation=${renderer.value.rotation}; widget=${_videoViewWidth ?? 0}x${_videoViewHeight ?? 0}',
+        );
+      }
+      _lastPipelineFrameWidth = pipelineWidth;
+      _lastPipelineFrameHeight = pipelineHeight;
       _logDiagnostic(
-        'Video pipeline: encoded=${encodedFrames ?? 'n/a'}; decoded=${decodedFrames ?? 'n/a'}; received=${receivedFrames ?? 'n/a'}; bytesSent=${sentBytes ?? 'n/a'}; bytesReceived=${receivedBytes ?? 'n/a'}; frame=${frameWidth ?? renderer.videoWidth}x${frameHeight ?? renderer.videoHeight}; captureEnabled=${captureTrack?.enabled}; remoteEnabled=${remoteTrack?.enabled}; remoteMuted=${remoteTrack?.muted}; texture=${renderer.textureId}; renderVideo=${renderer.renderVideo}; lastRendererEvent=${lastRendererEvent?.toIso8601String() ?? 'none'}',
+        'Video pipeline: encoded=${encodedFrames ?? 'n/a'}; decoded=${decodedFrames ?? 'n/a'}; received=${receivedFrames ?? 'n/a'}; bytesSent=${sentBytes ?? 'n/a'}; bytesReceived=${receivedBytes ?? 'n/a'}; frame=${pipelineWidth}x$pipelineHeight; renderer=${renderer.videoWidth}x${renderer.videoHeight}; rotation=${renderer.value.rotation}; widget=${_videoViewWidth ?? 0}x${_videoViewHeight ?? 0}; captureEnabled=${captureTrack?.enabled}; remoteEnabled=${remoteTrack?.enabled}; remoteMuted=${remoteTrack?.muted}; texture=${renderer.textureId}; renderVideo=${renderer.renderVideo}; lastRendererEvent=${lastRendererEvent?.toIso8601String() ?? 'none'}',
       );
 
       if (Platform.isAndroid) {
@@ -371,6 +489,7 @@ class WebRtcMirrorController {
           .invokeMethod<void>('start');
       _logDiagnostic(
           'Foreground capture service started in ${serviceClock.elapsedMilliseconds}ms');
+      _startCaptureLogForwarding();
     }
     final peerClock = Stopwatch()..start();
     final peer = await _createPeer();
@@ -457,6 +576,12 @@ class WebRtcMirrorController {
 
   Future<void> _handleMessage(Map<String, dynamic> message) async {
     final type = message['type'];
+    if (type == 'diagnostics') {
+      final source = message['source'] ?? 'peer';
+      final event = message['event'] ?? '';
+      _logDiagnostic('Remote $source: $event', forwardToPeer: false);
+      return;
+    }
     _logDiagnostic('Signaling message received: $type');
     if (type == 'offer') {
       final peer = await _createPeer();
@@ -519,6 +644,9 @@ class WebRtcMirrorController {
     _started = false;
     _videoWatchdog?.cancel();
     _videoWatchdog = null;
+    _captureLogTimer?.cancel();
+    _captureLogTimer = null;
+    unawaited(_drainCaptureLogs());
     _remoteVideoTrack = null;
     for (final track in _captureStream?.getTracks() ?? <MediaStreamTrack>[]) {
       await track.stop();
