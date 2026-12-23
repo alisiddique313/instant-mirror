@@ -29,13 +29,13 @@ class WebRtcMirrorController {
   int _lastRendererHeight = 0;
   Future<void>? _screenShareStartFuture;
   Timer? _videoWatchdog;
-  Timer? _rendererRebindTimer;
   MediaStreamTrack? _remoteVideoTrack;
-  bool _rendererRebindInFlight = false;
-  bool _rendererRebindPending = false;
   bool _videoWatchdogCheckInFlight = false;
   int? _lastDecodedVideoFrames;
+  int? _lastEncodedVideoFrames;
   DateTime? _lastDecodedFrameAt;
+  DateTime? _lastEncodedFrameAt;
+  DateTime? _lastRendererEventAt;
 
   String get diagnosticLog => _diagnosticEntries.join('\n');
 
@@ -44,8 +44,8 @@ class WebRtcMirrorController {
     final prefix = elapsed == null ? '' : '+${elapsed}ms ';
     final message = '${DateTime.now().toIso8601String()} $prefix$event';
     _diagnosticEntries.add(message);
-    if (_diagnosticEntries.length > 120) {
-      _diagnosticEntries.removeRange(0, _diagnosticEntries.length - 120);
+    if (_diagnosticEntries.length > 200) {
+      _diagnosticEntries.removeRange(0, _diagnosticEntries.length - 200);
     }
     developer.log(message, name: 'InstantMirror.Diagnostics');
   }
@@ -53,19 +53,26 @@ class WebRtcMirrorController {
   bool get isRunning => _started;
 
   Future<void> initialize() async {
-    if (_initialized) { return; }
+    if (_initialized) {
+      return;
+    }
     await _renderer.initialize();
     _diagnosticClock ??= Stopwatch()..start();
     _configureRendererCallbacks(_renderer);
     _initialized = true;
-    _logDiagnostic('Renderer initialized');
+    _logDiagnostic(
+      'Renderer initialized; texture=${_renderer.textureId}; renderVideo=${_renderer.renderVideo}',
+    );
     _subscription ??= _connection.messages.listen(_handleMessage);
   }
 
   void _configureRendererCallbacks(RTCVideoRenderer target) {
     target.addListener(_onRendererValueChanged);
     target.onFirstFrameRendered = () {
-      _logDiagnostic('Renderer: native first-frame callback');
+      _lastRendererEventAt = DateTime.now();
+      _logDiagnostic(
+        'Renderer: native first-frame callback; texture=${target.textureId}; size=${target.videoWidth}x${target.videoHeight}',
+      );
     };
     target.onResize = () {
       if (!identical(target, _renderer)) {
@@ -73,83 +80,24 @@ class WebRtcMirrorController {
       }
       final width = target.videoWidth;
       final height = target.videoHeight;
-      _logDiagnostic('Renderer: resize/rotation event; video size $width x $height');
+      _lastRendererEventAt = DateTime.now();
+      _logDiagnostic(
+        'Renderer: texture notification/resize; video size $width x $height; rotation=${target.value.rotation}; texture=${target.textureId}; renderVideo=${target.renderVideo}',
+      );
       if (width > 0 && height > 0) {
         if (width != _lastRendererWidth || height != _lastRendererHeight) {
           _lastRendererWidth = width;
           _lastRendererHeight = height;
         }
       }
-      // flutter_webrtc also fires onResize when only the frame rotation changes.
-      // Do not skip recovery just because width/height stayed the same.
-      _scheduleRendererRebind();
+      // Keep the existing native sink attached. flutter_webrtc's Windows
+      // renderer continues to accept frames of a new size on the same track;
+      // detaching the track is what blanks the texture.
     };
   }
 
   void _onRendererValueChanged() {
     rendererRevision.value++;
-  }
-
-  void _scheduleRendererRebind() {
-    if (!Platform.isWindows || _remoteVideoTrack == null) {
-      return;
-    }
-    // Android may emit several size/rotation notifications during one physical
-    // rotation. Wait for the final dimensions, then rebind the existing track
-    // to the existing renderer/texture instead of destroying the native view.
-    _rendererRebindTimer?.cancel();
-    _rendererRebindTimer = Timer(const Duration(milliseconds: 800), () {
-      unawaited(_rebindRemoteVideoTrack());
-    });
-  }
-
-  Future<void> _rebindRemoteVideoTrack() async {
-    if (!Platform.isWindows || !_initialized) {
-      return;
-    }
-    if (_rendererRebindInFlight) {
-      _rendererRebindPending = true;
-      return;
-    }
-    _rendererRebindInFlight = true;
-    try {
-      do {
-        _rendererRebindPending = false;
-        final track = _remoteVideoTrack;
-        final stream = _remoteStream;
-        if (track == null || stream == null) {
-          return;
-        }
-
-        // IMPORTANT: setting the same stream/track again is not a real rebind
-        // in flutter_webrtc's Windows C++ renderer: SetVideoTrack() ignores an
-        // identical track pointer. Detach first, then attach the same track so
-        // the native sink removes and re-adds its frame renderer while keeping
-        // the Flutter texture itself alive.
-        _logDiagnostic('Renderer recovery: detaching remote track from texture=${renderer.textureId}');
-        await renderer.setSrcObject(stream: null);
-        await Future<void>.delayed(const Duration(milliseconds: 80));
-        if (!identical(track, _remoteVideoTrack) || !identical(stream, _remoteStream)) {
-          _rendererRebindPending = true;
-          continue;
-        }
-        await renderer.setSrcObject(stream: stream, trackId: track.id);
-        _logDiagnostic('Renderer recovery: forced native sink detach/attach completed; texture=${renderer.textureId}; renderVideo=${renderer.renderVideo}');
-      } while (_rendererRebindPending);
-    } catch (error, stackTrace) {
-      developer.log(
-        'Windows renderer recovery failed: $error',
-        name: 'InstantMirror.WebRTC',
-        error: error,
-        stackTrace: stackTrace,
-      );
-      _logDiagnostic('Renderer recovery failed: $error');
-    } finally {
-      _rendererRebindInFlight = false;
-      if (_rendererRebindPending) {
-        _scheduleRendererRebind();
-      }
-    }
   }
 
   Future<void> _attachRemoteVideoTrack(MediaStreamTrack track) async {
@@ -172,7 +120,10 @@ class WebRtcMirrorController {
       // native Flutter texture remains black.
       await renderer.setSrcObject(stream: stream, trackId: track.id);
       _lastDecodedFrameAt ??= DateTime.now();
-      _logDiagnostic('Remote video track attached to renderer; track=${track.id}; stream=${stream.id}; texture=${renderer.textureId}; renderVideo=${renderer.renderVideo}');
+      _lastRendererEventAt = DateTime.now();
+      _logDiagnostic(
+        'Remote video track attached to renderer; track=${track.id}; enabled=${track.enabled}; muted=${track.muted}; stream=${stream.id}; texture=${renderer.textureId}; renderVideo=${renderer.renderVideo}',
+      );
     } catch (error, stackTrace) {
       developer.log(
         'Could not attach remote video track: $error',
@@ -184,13 +135,14 @@ class WebRtcMirrorController {
   }
 
   void _startVideoWatchdog() {
-    if (!Platform.isWindows) {
-      return;
-    }
     _videoWatchdog?.cancel();
     _lastDecodedVideoFrames = null;
+    _lastEncodedVideoFrames = null;
     _lastDecodedFrameAt = DateTime.now();
-    _logDiagnostic('Video watchdog started; checking decoded inbound video frames every 3 seconds');
+    _lastEncodedFrameAt = DateTime.now();
+    _logDiagnostic(
+      'Video watchdog started; checking capture/encode and inbound decode progress every 3 seconds',
+    );
     _videoWatchdog = Timer.periodic(const Duration(seconds: 3), (_) {
       unawaited(_checkIncomingVideoProgress());
     });
@@ -204,43 +156,113 @@ class WebRtcMirrorController {
     try {
       final reports = await _peer!.getStats();
       int? decodedFrames;
+      int? receivedFrames;
       int? receivedBytes;
+      int? encodedFrames;
+      int? sentBytes;
+      int? frameWidth;
+      int? frameHeight;
       for (final report in reports) {
-        if (report.type != 'inbound-rtp') {
-          continue;
-        }
         final values = report.values;
         final mediaKind = values['kind'] ?? values['mediaType'];
         if (mediaKind != null && mediaKind != 'video') {
           continue;
         }
-        final frames = values['framesDecoded'];
-        final bytes = values['bytesReceived'];
-        if (frames is num) {
-          decodedFrames = (decodedFrames ?? 0) + frames.toInt();
-        }
-        if (bytes is num) {
-          receivedBytes = (receivedBytes ?? 0) + bytes.toInt();
+        if (report.type == 'inbound-rtp') {
+          final decoded = values['framesDecoded'];
+          final received = values['framesReceived'];
+          final bytes = values['bytesReceived'];
+          if (decoded is num) {
+            decodedFrames = (decodedFrames ?? 0) + decoded.toInt();
+          }
+          if (received is num) {
+            receivedFrames = (receivedFrames ?? 0) + received.toInt();
+          }
+          if (bytes is num) {
+            receivedBytes = (receivedBytes ?? 0) + bytes.toInt();
+          }
+          final width = values['frameWidth'];
+          final height = values['frameHeight'];
+          if (width is num) {
+            frameWidth = width.toInt();
+          }
+          if (height is num) {
+            frameHeight = height.toInt();
+          }
+        } else if (report.type == 'outbound-rtp') {
+          final encoded = values['framesEncoded'];
+          final bytes = values['bytesSent'];
+          if (encoded is num) {
+            encodedFrames = (encodedFrames ?? 0) + encoded.toInt();
+          }
+          if (bytes is num) {
+            sentBytes = (sentBytes ?? 0) + bytes.toInt();
+          }
+          final width = values['frameWidth'];
+          final height = values['frameHeight'];
+          if (width is num) {
+            frameWidth = width.toInt();
+          }
+          if (height is num) {
+            frameHeight = height.toInt();
+          }
         }
       }
+
+      final remoteTrack = _remoteVideoTrack;
+      final captureTrack = _captureStream?.getVideoTracks().isNotEmpty == true
+          ? _captureStream!.getVideoTracks().first
+          : null;
+      final lastRendererEvent = _lastRendererEventAt;
+      _logDiagnostic(
+        'Video pipeline: encoded=${encodedFrames ?? 'n/a'}; decoded=${decodedFrames ?? 'n/a'}; received=${receivedFrames ?? 'n/a'}; bytesSent=${sentBytes ?? 'n/a'}; bytesReceived=${receivedBytes ?? 'n/a'}; frame=${frameWidth ?? renderer.videoWidth}x${frameHeight ?? renderer.videoHeight}; captureEnabled=${captureTrack?.enabled}; remoteEnabled=${remoteTrack?.enabled}; remoteMuted=${remoteTrack?.muted}; texture=${renderer.textureId}; renderVideo=${renderer.renderVideo}; lastRendererEvent=${lastRendererEvent?.toIso8601String() ?? 'none'}',
+      );
+
+      if (Platform.isAndroid) {
+        if (encodedFrames == null) {
+          _logDiagnostic(
+            'Video watchdog: outbound encoded-frame counters unavailable; Android capture progress cannot be confirmed',
+          );
+          return;
+        }
+        final previousEncoded = _lastEncodedVideoFrames;
+        if (previousEncoded == null || encodedFrames > previousEncoded) {
+          _lastEncodedVideoFrames = encodedFrames;
+          _lastEncodedFrameAt = DateTime.now();
+          return;
+        }
+        final stalledFor =
+            DateTime.now().difference(_lastEncodedFrameAt ?? DateTime.now());
+        _logDiagnostic(
+          'Video watchdog: Android encoded frames stalled at $encodedFrames for ${stalledFor.inSeconds}s; capture likely stopped producing frames after rotation',
+        );
+        return;
+      }
+
       if (decodedFrames == null) {
-        _logDiagnostic('Video watchdog: inbound video frame counters unavailable; renderer health cannot be confirmed');
+        _logDiagnostic(
+            'Video watchdog: inbound video frame counters unavailable; renderer health cannot be confirmed');
         return;
       }
       final previousFrames = _lastDecodedVideoFrames;
       if (previousFrames == null || decodedFrames > previousFrames) {
-        final delta = previousFrames == null ? decodedFrames : decodedFrames - previousFrames;
+        final delta = previousFrames == null
+            ? decodedFrames
+            : decodedFrames - previousFrames;
         _lastDecodedVideoFrames = decodedFrames;
         _lastDecodedFrameAt = DateTime.now();
-        _logDiagnostic('Video watchdog: decoded frames progressing; total=$decodedFrames; delta=$delta; bytesReceived=${receivedBytes ?? 0}');
+        _logDiagnostic(
+            'Video watchdog: decoded frames progressing; total=$decodedFrames; delta=$delta; framesReceived=${receivedFrames ?? 0}; bytesReceived=${receivedBytes ?? 0}');
         return;
       }
 
       final lastProgress = _lastDecodedFrameAt ?? DateTime.now();
       final stalledFor = DateTime.now().difference(lastProgress);
-      _logDiagnostic('Video watchdog: decoded frame counter stalled at $decodedFrames for ${stalledFor.inSeconds}s; bytesReceived=${receivedBytes ?? 0}');
+      _logDiagnostic(
+          'Video watchdog: decoded frame counter stalled at $decodedFrames for ${stalledFor.inSeconds}s; framesReceived=${receivedFrames ?? 0}; bytesReceived=${receivedBytes ?? 0}');
       if (stalledFor >= const Duration(seconds: 8)) {
-        _logDiagnostic('Video watchdog: inbound video is not decoding; keeping the renderer and peer connection intact. Check Android capture/frame delivery before attempting receiver recovery');
+        _logDiagnostic(
+            'Video watchdog: inbound video is not decoding; keeping the renderer and peer connection intact. Check Android capture/frame delivery before attempting receiver recovery');
       }
     } catch (error, stackTrace) {
       developer.log(
@@ -257,14 +279,18 @@ class WebRtcMirrorController {
 
   Future<RTCPeerConnection> _createPeer() async {
     final existing = _peer;
-    if (existing != null) { return existing; }
+    if (existing != null) {
+      return existing;
+    }
 
     final peer = await createPeerConnection({
       'iceServers': <Map<String, dynamic>>[],
       'sdpSemantics': 'unified-plan',
     });
     peer.onIceCandidate = (candidate) {
-      if (candidate.candidate == null) { return; }
+      if (candidate.candidate == null) {
+        return;
+      }
       _connection.send({
         'type': 'ice_candidate',
         'candidate': candidate.candidate,
@@ -276,8 +302,13 @@ class WebRtcMirrorController {
       if (event.track.kind != 'video') {
         return;
       }
-      _logDiagnostic('Peer: remote video track received');
+      _logDiagnostic(
+        'Peer: remote video track received; id=${event.track.id}; enabled=${event.track.enabled}; muted=${event.track.muted}',
+      );
       unawaited(_attachRemoteVideoTrack(event.track));
+    };
+    peer.onIceConnectionState = (state) {
+      _logDiagnostic('ICE connection state: $state');
     };
     peer.onConnectionState = (state) {
       _logDiagnostic('Peer connection state: $state');
@@ -291,7 +322,8 @@ class WebRtcMirrorController {
         _started = false;
         _videoWatchdog?.cancel();
         _videoWatchdog = null;
-        _logDiagnostic('Video watchdog stopped because peer is no longer connected');
+        _logDiagnostic(
+            'Video watchdog stopped because peer is no longer connected');
       }
     };
     _peer = peer;
@@ -301,12 +333,14 @@ class WebRtcMirrorController {
   Future<void> startScreenShare({String quality = 'low'}) {
     final inFlight = _screenShareStartFuture;
     if (inFlight != null) {
-      _logDiagnostic('Duplicate screen-share request ignored; startup is already in progress');
+      _logDiagnostic(
+          'Duplicate screen-share request ignored; startup is already in progress');
       return inFlight;
     }
     final existingStream = _captureStream;
     if (existingStream != null && existingStream.getVideoTracks().isNotEmpty) {
-      _logDiagnostic('Duplicate screen-share request ignored; capture is already active');
+      _logDiagnostic(
+          'Duplicate screen-share request ignored; capture is already active');
       return Future<void>.value();
     }
 
@@ -330,11 +364,13 @@ class WebRtcMirrorController {
       if (permissionGranted != true) {
         throw StateError('Android screen-capture permission was not granted.');
       }
-      _logDiagnostic('MediaProjection permission completed in ${permissionClock.elapsedMilliseconds}ms');
+      _logDiagnostic(
+          'MediaProjection permission completed in ${permissionClock.elapsedMilliseconds}ms');
       final serviceClock = Stopwatch()..start();
       await const MethodChannel('instant_mirror/screen_capture')
           .invokeMethod<void>('start');
-      _logDiagnostic('Foreground capture service started in ${serviceClock.elapsedMilliseconds}ms');
+      _logDiagnostic(
+          'Foreground capture service started in ${serviceClock.elapsedMilliseconds}ms');
     }
     final peerClock = Stopwatch()..start();
     final peer = await _createPeer();
@@ -351,7 +387,8 @@ class WebRtcMirrorController {
       },
       'audio': false,
     });
-    _logDiagnostic('getDisplayMedia completed in ${captureClock.elapsedMilliseconds}ms; tracks=${_captureStream!.getTracks().length}');
+    _logDiagnostic(
+        'getDisplayMedia completed in ${captureClock.elapsedMilliseconds}ms; tracks=${_captureStream!.getTracks().length}');
     for (final track in _captureStream!.getTracks()) {
       await peer.addTrack(track, _captureStream!);
     }
@@ -363,7 +400,8 @@ class WebRtcMirrorController {
       'offerToReceiveVideo': false,
     });
     await peer.setLocalDescription(offer);
-    _logDiagnostic('Offer created and local description set in ${offerClock.elapsedMilliseconds}ms');
+    _logDiagnostic(
+        'Offer created and local description set in ${offerClock.elapsedMilliseconds}ms');
     _connection.send({
       'type': 'offer',
       'sdp': offer.sdp,
@@ -379,7 +417,8 @@ class WebRtcMirrorController {
     }
 
     final senders = await peer.getSenders();
-    _logDiagnostic('Applying stream quality: $quality; sender count=${senders.length}');
+    _logDiagnostic(
+        'Applying stream quality: $quality; sender count=${senders.length}');
     for (final sender in senders) {
       if (sender.track?.kind != 'video') {
         continue;
@@ -438,7 +477,9 @@ class WebRtcMirrorController {
       });
     } else if (type == 'answer') {
       final peer = _peer;
-      if (peer == null) { return; }
+      if (peer == null) {
+        return;
+      }
       await peer.setRemoteDescription(
         RTCSessionDescription(
           message['sdp'] as String?,
@@ -478,8 +519,6 @@ class WebRtcMirrorController {
     _started = false;
     _videoWatchdog?.cancel();
     _videoWatchdog = null;
-    _rendererRebindTimer?.cancel();
-    _rendererRebindTimer = null;
     _remoteVideoTrack = null;
     for (final track in _captureStream?.getTracks() ?? <MediaStreamTrack>[]) {
       await track.stop();
@@ -500,10 +539,16 @@ class WebRtcMirrorController {
     _queuedCandidates.clear();
     await _remoteStream?.dispose();
     _remoteStream = null;
-    if (_initialized) { await renderer.setSrcObject(stream: null); }
+    if (_initialized) {
+      await renderer.setSrcObject(stream: null);
+    }
     _lastDecodedVideoFrames = null;
+    _lastEncodedVideoFrames = null;
     _lastDecodedFrameAt = null;
-    _logDiagnostic('Mirror session stopped');
+    _lastEncodedFrameAt = null;
+    _logDiagnostic(
+      'Mirror session stopped; renderer texture=${_initialized ? renderer.textureId : 'none'}',
+    );
   }
 
   Future<void> dispose() async {
@@ -512,6 +557,7 @@ class WebRtcMirrorController {
     await _subscription?.cancel();
     _subscription = null;
     if (_initialized) {
+      _logDiagnostic('Renderer disposing; texture=${renderer.textureId}');
       renderer.removeListener(_onRendererValueChanged);
       await renderer.dispose();
     }

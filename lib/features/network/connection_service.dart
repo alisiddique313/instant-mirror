@@ -54,14 +54,16 @@ class ConnectionService {
 
   static Future<ConnectionService> create() async {
     final preferences = await SharedPreferences.getInstance();
-    final id = preferences.getString('instant_mirror_device_id') ??
-        const Uuid().v4();
+    final id =
+        preferences.getString('instant_mirror_device_id') ?? const Uuid().v4();
     await preferences.setString('instant_mirror_device_id', id);
     return ConnectionService._(preferences, id);
   }
 
   Future<void> start({required bool receiver}) async {
-    if (_udp != null) { return; }
+    if (_udp != null) {
+      return;
+    }
     _receiver = receiver;
     trustedDeviceIds.value =
         _preferences.getStringList('instant_mirror_trusted_devices') ?? [];
@@ -106,12 +108,18 @@ class ConnectionService {
   }
 
   void _onDatagram(RawSocketEvent event) {
-    if (event != RawSocketEvent.read) { return; }
+    if (event != RawSocketEvent.read) {
+      return;
+    }
     final packet = _udp?.receive();
-    if (packet == null) { return; }
+    if (packet == null) {
+      return;
+    }
     try {
       final data = jsonDecode(utf8.decode(packet.data)) as Map<String, dynamic>;
-      if (data['protocol'] != protocol || data['deviceId'] == deviceId) { return; }
+      if (data['protocol'] != protocol || data['deviceId'] == deviceId) {
+        return;
+      }
       if (_receiver && data['type'] == 'discover') {
         final reply = jsonEncode({
           'protocol': protocol,
@@ -133,8 +141,11 @@ class ConnectionService {
           ..add(device);
         devices.value = updated;
         status.value = 'Found ${updated.length} Windows receiver(s)';
-        final lastReceiver = _preferences.getString('instant_mirror_last_receiver_id');
-        if (lastReceiver == device.id && !_autoConnectAttempted && _clientSocket == null) {
+        final lastReceiver =
+            _preferences.getString('instant_mirror_last_receiver_id');
+        if (lastReceiver == device.id &&
+            !_autoConnectAttempted &&
+            _clientSocket == null) {
           _autoConnectAttempted = true;
           unawaited(connectTo(device));
         }
@@ -149,11 +160,13 @@ class ConnectionService {
   Future<void> connectTo(MirrorDevice device) {
     final inFlight = _connectFuture;
     if (inFlight != null) {
-      status.value = 'Connection to ${device.name} is already being established.';
+      status.value =
+          'Connection to ${device.name} is already being established.';
       return inFlight;
     }
     if (_clientSocket != null && _clientDeviceId == device.id) {
-      status.value = 'Already connected or awaiting approval from ${device.name}.';
+      status.value =
+          'Already connected or awaiting approval from ${device.name}.';
       return Future<void>.value();
     }
 
@@ -202,7 +215,8 @@ class ConnectionService {
         'deviceId': deviceId,
         'name': deviceName,
       });
-      await _preferences.setString('instant_mirror_last_receiver_id', device.id);
+      await _preferences.setString(
+          'instant_mirror_last_receiver_id', device.id);
       status.value = 'Waiting for approval on ${device.name}…';
     } catch (error) {
       _autoConnectAttempted = false;
@@ -213,7 +227,9 @@ class ConnectionService {
 
   void _handleClientMessage(dynamic raw) {
     final data = _decode(raw);
-    if (data == null) { return; }
+    if (data == null) {
+      return;
+    }
     if (data['type'] == 'pair_accepted') {
       status.value = 'Paired with Windows PC. Starting WebRTC session…';
       _messages.add(data);
@@ -234,7 +250,8 @@ class ConnectionService {
         ..close();
       return;
     }
-    final remoteAddress = request.connectionInfo?.remoteAddress.address ?? 'Local network';
+    final remoteAddress =
+        request.connectionInfo?.remoteAddress.address ?? 'Local network';
     final socket = await WebSocketTransformer.upgrade(request);
     socket.listen(
       (raw) => _handleReceiverMessage(socket, raw, remoteAddress),
@@ -243,9 +260,12 @@ class ConnectionService {
     );
   }
 
-  void _handleReceiverMessage(WebSocket socket, dynamic raw, String remoteAddress) {
+  void _handleReceiverMessage(
+      WebSocket socket, dynamic raw, String remoteAddress) {
     final data = _decode(raw);
-    if (data == null) { return; }
+    if (data == null) {
+      return;
+    }
     if (data['type'] == 'pair_request') {
       final id = data['deviceId'] as String?;
       if (id == null || id.isEmpty) {
@@ -260,15 +280,18 @@ class ConnectionService {
       );
       final activeSocket = _pairedSockets[id];
       if (activeSocket != null && activeSocket.readyState == WebSocket.open) {
-        status.value = 'Ignored duplicate connection request from ${device.name}.';
+        status.value =
+            'Ignored duplicate connection request from ${device.name}.';
         if (!identical(activeSocket, socket)) {
-          socket.close(WebSocketStatus.policyViolation, 'Device is already paired');
+          socket.close(
+              WebSocketStatus.policyViolation, 'Device is already paired');
         }
         return;
       }
       final pendingSocket = _pendingSockets[id];
       if (pendingSocket != null && !identical(pendingSocket, socket)) {
-        pendingSocket.close(WebSocketStatus.policyViolation, 'Replaced by a newer pairing request');
+        pendingSocket.close(WebSocketStatus.policyViolation,
+            'Replaced by a newer pairing request');
       }
       if (trustedDeviceIds.value.contains(id)) {
         _acceptSocket(device, socket);
@@ -300,7 +323,9 @@ class ConnectionService {
   Future<void> approveDevice(String id) async {
     final socket = _pendingSockets[id];
     final device = pendingDevices.value.where((item) => item.id == id);
-    if (socket == null || device.isEmpty) { return; }
+    if (socket == null || device.isEmpty) {
+      return;
+    }
     final trusted = <String>{...trustedDeviceIds.value, id}.toList();
     trustedDeviceIds.value = trusted;
     await _preferences.setStringList('instant_mirror_trusted_devices', trusted);
@@ -335,7 +360,9 @@ class ConnectionService {
       }
     } else {
       final socket = _clientSocket;
-      if (socket != null) { _send(socket, message); }
+      if (socket != null) {
+        _send(socket, message);
+      }
     }
   }
 
@@ -386,7 +413,9 @@ class ConnectionService {
   }
 
   Future<void> dispose() async {
-    if (_disposed) { return; }
+    if (_disposed) {
+      return;
+    }
     _disposed = true;
     await stop();
     await _messages.close();
