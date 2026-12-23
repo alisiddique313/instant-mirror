@@ -32,6 +32,7 @@ class WebRtcMirrorController {
   Timer? _rendererRebindTimer;
   MediaStreamTrack? _remoteVideoTrack;
   bool _rendererRebindInFlight = false;
+  bool _rendererRebindPending = false;
   bool _videoWatchdogCheckInFlight = false;
   int? _lastDecodedVideoFrames;
   DateTime? _lastDecodedFrameAt;
@@ -72,16 +73,15 @@ class WebRtcMirrorController {
       }
       final width = target.videoWidth;
       final height = target.videoHeight;
-      _logDiagnostic('Renderer: video size $width x $height');
-      if (width <= 0 || height <= 0) {
-        return;
+      _logDiagnostic('Renderer: resize/rotation event; video size $width x $height');
+      if (width > 0 && height > 0) {
+        if (width != _lastRendererWidth || height != _lastRendererHeight) {
+          _lastRendererWidth = width;
+          _lastRendererHeight = height;
+        }
       }
-      if (width == _lastRendererWidth && height == _lastRendererHeight) {
-        return;
-      }
-      _lastRendererWidth = width;
-      _lastRendererHeight = height;
-      _logDiagnostic('Renderer: size updated in place; scheduling a safe native video-sink rebind after rotation');
+      // flutter_webrtc also fires onResize when only the frame rotation changes.
+      // Do not skip recovery just because width/height stayed the same.
       _scheduleRendererRebind();
     };
   }
@@ -104,20 +104,38 @@ class WebRtcMirrorController {
   }
 
   Future<void> _rebindRemoteVideoTrack() async {
-    final track = _remoteVideoTrack;
-    final stream = _remoteStream;
-    if (!Platform.isWindows ||
-        track == null ||
-        stream == null ||
-        _rendererRebindInFlight ||
-        !_initialized) {
+    if (!Platform.isWindows || !_initialized) {
+      return;
+    }
+    if (_rendererRebindInFlight) {
+      _rendererRebindPending = true;
       return;
     }
     _rendererRebindInFlight = true;
     try {
-      _logDiagnostic('Renderer recovery: rebinding existing remote video track to the existing native texture after a size change');
-      await renderer.setSrcObject(stream: stream, trackId: track.id);
-      _logDiagnostic('Renderer recovery: native video-sink rebind completed; texture=${renderer.textureId}; renderVideo=${renderer.renderVideo}');
+      do {
+        _rendererRebindPending = false;
+        final track = _remoteVideoTrack;
+        final stream = _remoteStream;
+        if (track == null || stream == null) {
+          return;
+        }
+
+        // IMPORTANT: setting the same stream/track again is not a real rebind
+        // in flutter_webrtc's Windows C++ renderer: SetVideoTrack() ignores an
+        // identical track pointer. Detach first, then attach the same track so
+        // the native sink removes and re-adds its frame renderer while keeping
+        // the Flutter texture itself alive.
+        _logDiagnostic('Renderer recovery: detaching remote track from texture=${renderer.textureId}');
+        await renderer.setSrcObject(stream: null);
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+        if (!identical(track, _remoteVideoTrack) || !identical(stream, _remoteStream)) {
+          _rendererRebindPending = true;
+          continue;
+        }
+        await renderer.setSrcObject(stream: stream, trackId: track.id);
+        _logDiagnostic('Renderer recovery: forced native sink detach/attach completed; texture=${renderer.textureId}; renderVideo=${renderer.renderVideo}');
+      } while (_rendererRebindPending);
     } catch (error, stackTrace) {
       developer.log(
         'Windows renderer recovery failed: $error',
@@ -128,6 +146,9 @@ class WebRtcMirrorController {
       _logDiagnostic('Renderer recovery failed: $error');
     } finally {
       _rendererRebindInFlight = false;
+      if (_rendererRebindPending) {
+        _scheduleRendererRebind();
+      }
     }
   }
 
