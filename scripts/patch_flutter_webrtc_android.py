@@ -7,6 +7,7 @@ RELATIVE_SOURCE = Path(
     "android/src/main/java/com/cloudwebrtc/webrtc/OrientationAwareScreenCapturer.java"
 )
 PATCH_MARKER = "instantMirrorDeferredRotationResize"
+RECREATE_MARKER = "instantMirrorRecreateRotatedCapture"
 DIAGNOSTICS_MARKER = "instantMirrorRotationDiagnostics"
 PREVIOUS_STABLE_PATCH_MARKER = "instantMirrorStableRotationResize"
 PREVIOUS_SAFE_PATCH_MARKER = "instantMirrorSafeVirtualDisplayResize"
@@ -236,7 +237,7 @@ RESIZE_V1 = """    private void resizeVirtualDisplay() {
                     timestamp() + " VirtualDisplay resize failed", error);
         }
     }"""
-RESIZE_NEW = """    private void resizeVirtualDisplay() {
+RESIZE_V29 = """    private void resizeVirtualDisplay() {
         // instantMirrorDeferredRotationResize:
         // Android 14+ allows only one VirtualDisplay per MediaProjection, so
         // rotation must resize the existing display. Detach the old Surface
@@ -282,6 +283,121 @@ RESIZE_NEW = """    private void resizeVirtualDisplay() {
                 android.util.Log.e("InstantMirror.Capture",
                         timestamp() + " VirtualDisplay Surface restore failed", restoreError);
             }
+        }
+    }"""
+RESIZE_NEW = """    private void resizeVirtualDisplay() {
+        // instantMirrorDeferredRotationResize:
+        // instantMirrorRecreateRotatedCapture:
+        // v1.0.29 kept delivering frames after rotation, but those frames were
+        // blank: the Windows picture went black and encoded bytes per frame
+        // collapsed. SurfaceTextureHelper.setTextureSize() publishes the new
+        // frame dimensions on a later handler turn, so attaching a Surface in
+        // the same turn still produces a frame with the old size. Detach first,
+        // publish the new buffer size, and attach only after that dimension
+        // update. On Android 13 and older, VirtualDisplay.resize() can keep
+        // producing black buffers, so release that display and create a new one.
+        // Android 14+ allows only one VirtualDisplay, so that path resizes the
+        // existing display and then attaches the fresh Surface.
+        final int captureWidth = width;
+        final int captureHeight = height;
+        android.util.Log.i("InstantMirror.Capture",
+                timestamp() + " Resizing VirtualDisplay to " + captureWidth + "x" + captureHeight
+                        + "; frames=" + numCapturedFrames);
+        try {
+            if (surfaceTextureHelper != null) {
+                surfaceTextureHelper.getHandler().removeCallbacks(attachRotatedCaptureSurface);
+            }
+            if (virtualDisplay != null) {
+                virtualDisplay.setSurface(null);
+            }
+            releaseVirtualDisplaySurface();
+            if (virtualDisplay != null
+                    && Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                virtualDisplay.release();
+                virtualDisplay = null;
+                android.util.Log.i("InstantMirror.Capture",
+                        timestamp() + " Released VirtualDisplay before rotated capture at "
+                                + captureWidth + "x" + captureHeight);
+            }
+            surfaceTextureHelper.setTextureSize(captureWidth, captureHeight);
+            rotatedCaptureGeneration++;
+            surfaceTextureHelper.getHandler().post(attachRotatedCaptureSurface);
+        } catch (RuntimeException error) {
+            android.util.Log.e("InstantMirror.Capture",
+                    timestamp() + " VirtualDisplay resize failed", error);
+            restoreLastGoodCaptureSurface();
+        }
+    }
+
+    private final Runnable attachRotatedCaptureSurface = new Runnable() {
+        @Override
+        public void run() {
+            attachRotatedCaptureSurface();
+        }
+    };
+
+    private void attachRotatedCaptureSurface() {
+        if (isDisposed || isStopped || surfaceTextureHelper == null || mediaProjection == null) {
+            return;
+        }
+        final int generation = rotatedCaptureGeneration;
+        try {
+            if (virtualDisplay == null) {
+                createVirtualDisplay();
+            } else {
+                virtualDisplay.resize(width, height, VIRTUAL_DISPLAY_DPI);
+                virtualDisplaySurface = new Surface(surfaceTextureHelper.getSurfaceTexture());
+                virtualDisplay.setSurface(virtualDisplaySurface);
+            }
+            if (generation != rotatedCaptureGeneration) {
+                return;
+            }
+            lastGoodCaptureWidth = width;
+            lastGoodCaptureHeight = height;
+            android.util.Log.i("InstantMirror.Capture",
+                    timestamp() + " VirtualDisplay resize complete at " + width + "x" + height
+                            + "; texture size published");
+        } catch (RuntimeException error) {
+            android.util.Log.e("InstantMirror.Capture",
+                    timestamp() + " VirtualDisplay resize failed", error);
+            restoreLastGoodCaptureSurface();
+        }
+    }
+
+    private void restoreLastGoodCaptureSurface() {
+        try {
+            if (lastGoodCaptureWidth > 0 && lastGoodCaptureHeight > 0 && mediaProjection != null
+                    && surfaceTextureHelper != null) {
+                width = lastGoodCaptureWidth;
+                height = lastGoodCaptureHeight;
+                oldWidth = lastGoodCaptureWidth;
+                oldHeight = lastGoodCaptureHeight;
+                if (virtualDisplay != null) {
+                    virtualDisplay.setSurface(null);
+                }
+                releaseVirtualDisplaySurface();
+                if (virtualDisplay != null
+                        && Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    virtualDisplay.release();
+                    virtualDisplay = null;
+                }
+                surfaceTextureHelper.setTextureSize(width, height);
+                if (virtualDisplay == null) {
+                    createVirtualDisplay();
+                } else {
+                    virtualDisplay.resize(width, height, VIRTUAL_DISPLAY_DPI);
+                    virtualDisplaySurface = new Surface(surfaceTextureHelper.getSurfaceTexture());
+                    virtualDisplay.setSurface(virtualDisplaySurface);
+                }
+                lastGoodCaptureWidth = width;
+                lastGoodCaptureHeight = height;
+                android.util.Log.i("InstantMirror.Capture",
+                        timestamp() + " Restored VirtualDisplay Surface at "
+                                + width + "x" + height);
+            }
+        } catch (RuntimeException restoreError) {
+            android.util.Log.e("InstantMirror.Capture",
+                    timestamp() + " VirtualDisplay Surface restore failed", restoreError);
         }
     }"""
 STOP_OLD = "        isStopped = true;\n"
@@ -461,6 +577,8 @@ def ensure_rotation_fields(text):
         additions.append("    private int rotationResizeAttempts;")
     if "private int rotationDiagnosticFramesRemaining;" not in text:
         additions.append("    private int rotationDiagnosticFramesRemaining;")
+    if "private int rotatedCaptureGeneration;" not in text:
+        additions.append("    private int rotatedCaptureGeneration;")
     if additions:
         anchor = "    private MediaProjection.Callback registeredMediaProjectionCallback;\n"
         text = text.replace(anchor, anchor + "\n".join(additions) + "\n", 1)
@@ -537,6 +655,7 @@ DEFERRED_RESIZE_HELPERS = """    private void scheduleRotationResize(int newWidt
                         + "; previousPending=" + previousPendingWidth + "x" + previousPendingHeight
                         + "; rotationResizeAttempts reset from " + previousAttempts + " to 0");
         surfaceTextureHelper.getHandler().removeCallbacks(applyPendingRotationResize);
+        surfaceTextureHelper.getHandler().removeCallbacks(attachRotatedCaptureSurface);
         surfaceTextureHelper.getHandler().post(applyPendingRotationResize);
     }
 
@@ -686,6 +805,7 @@ CURRENT_SCHEDULE_RESIZE = """    private void scheduleRotationResize(int newWidt
                         + width + "x" + height + " -> " + newWidth + "x" + newHeight
                         + "; frames=" + numCapturedFrames);
         surfaceTextureHelper.getHandler().removeCallbacks(applyPendingRotationResize);
+        surfaceTextureHelper.getHandler().removeCallbacks(attachRotatedCaptureSurface);
         surfaceTextureHelper.getHandler().post(applyPendingRotationResize);
     }"""
 
@@ -707,6 +827,7 @@ DIAGNOSTIC_SCHEDULE_RESIZE = """    private void scheduleRotationResize(int newW
                         + "; previousPending=" + previousPendingWidth + "x" + previousPendingHeight
                         + "; rotationResizeAttempts reset from " + previousAttempts + " to 0");
         surfaceTextureHelper.getHandler().removeCallbacks(applyPendingRotationResize);
+        surfaceTextureHelper.getHandler().removeCallbacks(attachRotatedCaptureSurface);
         surfaceTextureHelper.getHandler().post(applyPendingRotationResize);
     }"""
 
@@ -901,12 +1022,14 @@ def ensure_deferred_resize(text):
                 timestamp() + " Capturer stopped after " + numCapturedFrames + " frames");
         if (surfaceTextureHelper != null) {
             surfaceTextureHelper.getHandler().removeCallbacks(applyPendingRotationResize);
+            surfaceTextureHelper.getHandler().removeCallbacks(attachRotatedCaptureSurface);
         }
 """,
         """        instantMirrorCaptureLog(
                 timestamp() + " Capturer stopped after " + numCapturedFrames + " frames");
         if (surfaceTextureHelper != null) {
             surfaceTextureHelper.getHandler().removeCallbacks(applyPendingRotationResize);
+            surfaceTextureHelper.getHandler().removeCallbacks(attachRotatedCaptureSurface);
         }
 """,
     ]
@@ -922,6 +1045,46 @@ def ensure_deferred_resize(text):
             raise SystemExit("Could not locate capturer stop log for deferred resize cleanup")
     if PREVIOUS_STABLE_PATCH_MARKER in text:
         text = text.replace(PREVIOUS_STABLE_PATCH_MARKER, PATCH_MARKER)
+    text = ensure_recreated_rotated_capture(text)
+    return text
+
+
+def ensure_recreated_rotated_capture(text):
+    """Replace the v1.0.29 resize path that kept frame callbacks but sent blank frames."""
+    text = ensure_rotation_fields(text)
+    if RECREATE_MARKER not in text:
+        start = text.find("    private void resizeVirtualDisplay() {")
+        end = text.find("    private void updateSurfaceTextureSize() {")
+        if start < 0 or end < 0 or end <= start:
+            raise SystemExit("Could not locate VirtualDisplay resize block for rotated capture recreate")
+        replacement = RESIZE_NEW
+        if "instantMirrorCaptureLog(" in text:
+            replacement = replacement.replace(
+                'android.util.Log.i("InstantMirror.Capture",',
+                "instantMirrorCaptureLog(",
+            ).replace(
+                'android.util.Log.e("InstantMirror.Capture",',
+                "instantMirrorCaptureError(",
+            )
+        text = text[:start] + replacement + "\n\n" + text[end:]
+    old_cancel = """        surfaceTextureHelper.getHandler().removeCallbacks(applyPendingRotationResize);
+        surfaceTextureHelper.getHandler().post(applyPendingRotationResize);"""
+    new_cancel = """        surfaceTextureHelper.getHandler().removeCallbacks(applyPendingRotationResize);
+        surfaceTextureHelper.getHandler().removeCallbacks(attachRotatedCaptureSurface);
+        surfaceTextureHelper.getHandler().post(applyPendingRotationResize);"""
+    if old_cancel in text:
+        text = text.replace(old_cancel, new_cancel)
+    stop_old = """            surfaceTextureHelper.getHandler().removeCallbacks(applyPendingRotationResize);
+        }"""
+    stop_new = """            surfaceTextureHelper.getHandler().removeCallbacks(applyPendingRotationResize);
+            surfaceTextureHelper.getHandler().removeCallbacks(attachRotatedCaptureSurface);
+        }"""
+    if "removeCallbacks(attachRotatedCaptureSurface)" not in text.split("Capturer stopped after", 1)[-1][:500]:
+        if stop_old not in text:
+            raise SystemExit("Could not cancel rotated capture attach when the capturer stops")
+        text = text.replace(stop_old, stop_new, 1)
+    if RECREATE_MARKER not in text or "private int rotatedCaptureGeneration;" not in text:
+        raise SystemExit("Could not recreate capture surfaces after rotation")
     return text
 
 
@@ -952,6 +1115,11 @@ def assert_patched(text):
         "Applying deferred rotation resize",
         "rotationDiagnosticFramesRemaining",
         "drainInstantMirrorCaptureLogs",
+        RECREATE_MARKER,
+        "private int rotatedCaptureGeneration;",
+        "attachRotatedCaptureSurface",
+        "Released VirtualDisplay before rotated capture",
+        "texture size published",
     ]
     missing = [item for item in required if item not in text]
     if missing:
