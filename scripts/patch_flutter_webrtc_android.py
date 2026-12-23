@@ -7,6 +7,8 @@ RELATIVE_SOURCE = Path(
     "android/src/main/java/com/cloudwebrtc/webrtc/OrientationAwareScreenCapturer.java"
 )
 PATCH_MARKER = "instantMirrorSafeVirtualDisplayResize"
+PREVIOUS_PATCH_MARKER = "rotationResizeRunsOnCaptureThread"
+COALESCING_MARKER = "rotationCallbacksOwnCaptureDimensions"
 REGISTER_OLD = "        mediaProjection.registerCallback(mediaProjectionCallback, surfaceTextureHelper.getHandler());"
 REGISTER_NEW = """        // Android 14+ reports the exact captured-content size on rotation.
         // Run on the SurfaceTextureHelper thread so VirtualDisplay and its
@@ -246,6 +248,131 @@ def ensure_helpers(text):
         raise SystemExit("Could not locate orientation helper for capture diagnostics")
     return text.replace(anchor, helper + anchor, 1)
 
+
+COALESCED_ONFRAME = """        if (isDisposed || isStopped) return;
+        // rotationCallbacksOwnCaptureDimensions:
+        // Android 14+ uses MediaProjection.onCapturedContentResize; older Android
+        // uses DisplayManager.DisplayListener. Do not also infer orientation on
+        // every frame: display metrics can lag the resize callback and overwrite
+        // the new dimensions with the previous orientation.
+        if (!rotationCallbacksInstalled) {
+            this.isPortrait = isDeviceOrientationPortrait();
+            final int max = Math.max(this.height, this.width);
+            final int min = Math.min(this.height, this.width);
+            final int newW = this.isPortrait ? min : max;
+            final int newH = this.isPortrait ? max : min;
+            if (newW != this.oldWidth || newH != this.oldHeight) {
+                changeCaptureFormat(newW, newH, 15);
+            }
+        }
+        capturerObserver.onFrameCaptured(frame);"""
+
+
+def upgrade_previous_patch(text):
+    """Upgrade a Pub cache that already contains the 1.0.26 capturer patch.
+
+    GitHub Actions restores cached pub packages after earlier CI runs mutated
+    them. Those sources no longer contain the original 1.8.0 snippets, so the
+    clean-source patch path cannot run again.
+    """
+    if RESIZE_OLD not in text:
+        raise SystemExit(
+            "Cached flutter_webrtc capturer already has an older Instant Mirror patch, "
+            "but resizeVirtualDisplay() did not match the expected layout."
+        )
+    text = text.replace(RESIZE_OLD, RESIZE_NEW, 1)
+
+    if ONFRAME_OLD in text:
+        text = text.replace(ONFRAME_OLD, ONFRAME_NEW, 1)
+    elif COALESCED_ONFRAME in text:
+        text = text.replace(COALESCED_ONFRAME, ONFRAME_NEW, 1)
+    elif "numCapturedFrames++" not in text:
+        raise SystemExit(
+            "Cached flutter_webrtc capturer onFrame() did not match the previous patch layout."
+        )
+
+    previous_on_stop = """            public void onStop() {
+                super.onStop();
+                mediaProjectionCallback.onStop();
+            }"""
+    logged_on_stop = """            public void onStop() {
+                super.onStop();
+                android.util.Log.i("InstantMirror.Capture",
+                        timestamp() + " MediaProjection stopped; capturer will halt");
+                mediaProjectionCallback.onStop();
+            }"""
+    if previous_on_stop in text:
+        text = text.replace(previous_on_stop, logged_on_stop, 1)
+
+    previous_resize_cb = """            public void onCapturedContentResize(int newWidth, int newHeight) {
+                if (newWidth <= 0 || newHeight <= 0) return;"""
+    logged_resize_cb = """            public void onCapturedContentResize(int newWidth, int newHeight) {
+                android.util.Log.i("InstantMirror.Capture",
+                        timestamp() + " MediaProjection resize callback: "
+                                + width + "x" + height + " -> " + newWidth + "x" + newHeight
+                                + "; frames=" + numCapturedFrames);
+                if (newWidth <= 0 || newHeight <= 0) return;"""
+    if previous_resize_cb in text:
+        text = text.replace(previous_resize_cb, logged_resize_cb, 1)
+
+    previous_display_change = """                    if (displayId == Display.DEFAULT_DISPLAY) {
+                        updateCaptureDimensionsFromDisplay();
+                    }"""
+    logged_display_change = """                    if (displayId == Display.DEFAULT_DISPLAY) {
+                        android.util.Log.i("InstantMirror.Capture",
+                                timestamp() + " Display rotation/size change; current capture "
+                                        + width + "x" + height + "; frames=" + numCapturedFrames);
+                        updateCaptureDimensionsFromDisplay();
+                    }"""
+    if previous_display_change in text:
+        text = text.replace(previous_display_change, logged_display_change, 1)
+
+    previous_started = """        capturerObserver.onCapturerStarted(true);"""
+    logged_started = """        android.util.Log.i("InstantMirror.Capture",
+                timestamp() + " Capturer started at " + width + "x" + height);
+        capturerObserver.onCapturerStarted(true);"""
+    if previous_started in text and "Capturer started at" not in text:
+        text = text.replace(previous_started, logged_started, 1)
+
+    if STOP_OLD in text and "Capturer stopped after" not in text:
+        text = text.replace(STOP_OLD, STOP_NEW, 1)
+
+    previous_display_metrics = """        display.getRealMetrics(metrics);
+        if (metrics.widthPixels > 0 && metrics.heightPixels > 0) {
+            changeCaptureFormat(metrics.widthPixels, metrics.heightPixels, 15);
+        }"""
+    logged_display_metrics = """        display.getRealMetrics(metrics);
+        android.util.Log.i("InstantMirror.Capture",
+                timestamp() + " Display metrics " + metrics.widthPixels + "x" + metrics.heightPixels
+                        + "; capture was " + width + "x" + height);
+        if (metrics.widthPixels > 0 && metrics.heightPixels > 0) {
+            changeCaptureFormat(metrics.widthPixels, metrics.heightPixels, 15);
+        }"""
+    if previous_display_metrics in text:
+        text = text.replace(previous_display_metrics, logged_display_metrics, 1)
+
+    return ensure_helpers(text)
+
+
+def assert_patched(text):
+    required = [
+        PATCH_MARKER,
+        "private String timestamp()",
+        "numCapturedFrames++",
+        "virtualDisplay.setSurface(null)",
+        "InstantMirror.Capture",
+    ]
+    missing = [item for item in required if item not in text]
+    if missing:
+        raise SystemExit(
+            "Android capturer patch was incomplete; missing: " + ", ".join(missing)
+        )
+    if COALESCING_MARKER in text:
+        raise SystemExit(
+            "Android capturer patch left the previous coalescing onFrame() block in place."
+        )
+
+
 def main():
     package = locate_package()
     source = package / RELATIVE_SOURCE
@@ -254,19 +381,27 @@ def main():
         print("flutter_webrtc Android rotation patch already applied")
         return
 
-    required = [
-        REGISTER_OLD,
-        UNREGISTER_OLD,
-        CREATE_OLD,
-        CHANGE_FORMAT_OLD,
-        ONFRAME_OLD,
-        RESIZE_OLD,
-        STOP_OLD,
-    ]
-    if any(snippet not in text for snippet in required):
+    if PREVIOUS_PATCH_MARKER in text:
+        text = upgrade_previous_patch(text)
+        assert_patched(text)
+        source.write_text(text, encoding="utf-8")
+        print(f"Upgraded cached Android rotation patch in {source}")
+        return
+
+    required = {
+        "REGISTER_OLD": REGISTER_OLD,
+        "UNREGISTER_OLD": UNREGISTER_OLD,
+        "CREATE_OLD": CREATE_OLD,
+        "CHANGE_FORMAT_OLD": CHANGE_FORMAT_OLD,
+        "ONFRAME_OLD": ONFRAME_OLD,
+        "RESIZE_OLD": RESIZE_OLD,
+        "STOP_OLD": STOP_OLD,
+    }
+    missing = [name for name, snippet in required.items() if snippet not in text]
+    if missing:
         raise SystemExit(
             "flutter_webrtc Android capturer source did not match the expected 1.8.0 layout; "
-            "refusing to apply a partial patch."
+            "refusing to apply a partial patch. Missing snippets: " + ", ".join(missing)
         )
 
     import_anchor = "import android.content.Intent;\n"
@@ -358,6 +493,7 @@ def main():
         1,
     )
     text = ensure_helpers(text)
+    assert_patched(text)
 
     source.write_text(text, encoding="utf-8")
     print(f"Applied Android rotation resize patch to {source}")
