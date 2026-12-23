@@ -51,7 +51,9 @@ class _HomePageState extends State<HomePage> {
       connection.trustedDeviceIds.addListener(_refresh);
       connection.status.addListener(_refresh);
       _events = connection.messages.listen(_onMessage);
-      if (!mounted) { return; }
+      if (!mounted) {
+        return;
+      }
       setState(() {
         _connection = connection;
         _mirror = mirror;
@@ -59,7 +61,9 @@ class _HomePageState extends State<HomePage> {
         _status = 'Ready. Start the receiver or search for a PC.';
       });
     } catch (error) {
-      if (!mounted) { return; }
+      if (!mounted) {
+        return;
+      }
       setState(() {
         _booting = false;
         _status = 'Initialization failed: $error';
@@ -68,7 +72,9 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _onRendererChanged() {
-    if (mounted) { setState(() {}); }
+    if (mounted) {
+      setState(() {});
+    }
   }
 
   Future<void> _copyDiagnostics() async {
@@ -83,7 +89,9 @@ class _HomePageState extends State<HomePage> {
 
   void _refresh() {
     final connection = _connection;
-    if (!mounted || connection == null) { return; }
+    if (!mounted || connection == null) {
+      return;
+    }
     setState(() {
       _devices = connection.devices.value;
       _pending = connection.pendingDevices.value;
@@ -106,23 +114,32 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _beginScreenShare() async {
     final mirror = _mirror;
-    if (mirror == null || !mounted) { return; }
-    setState(() => _status = 'Android screen permission is required to begin sharing.');
+    if (mirror == null || !mounted) {
+      return;
+    }
+    setState(() =>
+        _status = 'Android screen permission is required to begin sharing.');
     try {
       await mirror.initialize();
-      if (!mounted) { return; }
+      if (!mounted) {
+        return;
+      }
       setState(() => _rendererReady = true);
       await mirror.startScreenShare(quality: _quality);
       if (mounted) {
         setState(() => _status = 'Screen sharing. Keep Instant Mirror open.');
       }
     } catch (error) {
-      if (mounted) { setState(() => _status = 'Screen sharing was not started: $error'); }
+      if (mounted) {
+        setState(() => _status = 'Screen sharing was not started: $error');
+      }
     }
   }
 
   Future<void> _changeQuality(String? value) async {
-    if (value == null) { return; }
+    if (value == null) {
+      return;
+    }
     setState(() => _quality = value);
     try {
       await _mirror?.setQuality(value);
@@ -135,7 +152,9 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _toggle() async {
     final connection = _connection;
-    if (connection == null) { return; }
+    if (connection == null) {
+      return;
+    }
     if (_running) {
       await _mirror?.stop();
       await connection.stop();
@@ -164,7 +183,9 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _connect(MirrorDevice device) async {
     final connection = _connection;
-    if (connection == null) { return; }
+    if (connection == null) {
+      return;
+    }
     setState(() => _connecting = true);
     try {
       await connection.connectTo(device);
@@ -215,7 +236,8 @@ class _HomePageState extends State<HomePage> {
           iconSize: 16,
           onPressed: onPressed,
           style: IconButton.styleFrom(
-            shape: const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
+            shape:
+                const RoundedRectangleBorder(borderRadius: BorderRadius.zero),
             foregroundColor: close ? Colors.white : Colors.white70,
           ),
           icon: Icon(icon),
@@ -260,7 +282,8 @@ class _HomePageState extends State<HomePage> {
                       const Padding(
                         padding: EdgeInsets.symmetric(vertical: 8),
                         child: Text('New phones will appear here for approval.',
-                            style: TextStyle(color: Colors.white54, fontSize: 12)),
+                            style:
+                                TextStyle(color: Colors.white54, fontSize: 12)),
                       ),
                     ..._pending.map((device) => ListTile(
                           dense: true,
@@ -273,12 +296,14 @@ class _HomePageState extends State<HomePage> {
                               IconButton(
                                 tooltip: 'Approve device',
                                 onPressed: () => _approve(device.id),
-                                icon: const Icon(Icons.check_circle, color: Colors.greenAccent),
+                                icon: const Icon(Icons.check_circle,
+                                    color: Colors.greenAccent),
                               ),
                               IconButton(
                                 tooltip: 'Reject device',
                                 onPressed: () => _reject(device.id),
-                                icon: const Icon(Icons.cancel, color: Colors.redAccent),
+                                icon: const Icon(Icons.cancel,
+                                    color: Colors.redAccent),
                               ),
                             ],
                           ),
@@ -290,7 +315,8 @@ class _HomePageState extends State<HomePage> {
                           dense: true,
                           contentPadding: EdgeInsets.zero,
                           leading: const Icon(Icons.verified_user_outlined),
-                          title: Text('Device ${id.substring(0, id.length > 8 ? 8 : id.length)}'),
+                          title: Text(
+                              'Device ${id.substring(0, id.length > 8 ? 8 : id.length)}'),
                           trailing: IconButton(
                             tooltip: 'Revoke trust',
                             onPressed: () => _revoke(id),
@@ -316,7 +342,8 @@ class _HomePageState extends State<HomePage> {
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 12),
                     child: Text(_booting ? 'Initializing…' : _status,
                         style: const TextStyle(color: Colors.white70)),
                   ),
@@ -337,7 +364,11 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
-    final role = _isWindows ? 'Windows receiver' : _isAndroid ? 'Android sender' : 'Unsupported platform';
+    final role = _isWindows
+        ? 'Windows receiver'
+        : _isAndroid
+            ? 'Android sender'
+            : 'Unsupported platform';
     return Scaffold(
       appBar: _isWindows
           ? PreferredSize(
@@ -350,31 +381,51 @@ class _HomePageState extends State<HomePage> {
                   padding: const EdgeInsets.only(left: 16),
                   child: Row(
                     children: [
-                      const Icon(Icons.screen_share_rounded, size: 18, color: Color(0xFF9B8CFF)),
+                      const Icon(Icons.screen_share_rounded,
+                          size: 18, color: Color(0xFF9B8CFF)),
                       const SizedBox(width: 9),
-                      const Expanded(child: Text('Instant Mirror', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13))),
-                      Icon(_running ? Icons.wifi_tethering : Icons.wifi_tethering_off,
-                          size: 17, color: _running ? Colors.greenAccent : Colors.white54),
+                      const Expanded(
+                          child: Text('Instant Mirror',
+                              style: TextStyle(
+                                  fontWeight: FontWeight.w700, fontSize: 13))),
+                      Icon(
+                          _running
+                              ? Icons.wifi_tethering
+                              : Icons.wifi_tethering_off,
+                          size: 17,
+                          color:
+                              _running ? Colors.greenAccent : Colors.white54),
                       const SizedBox(width: 12),
-                      _windowButton(Icons.copy_all, 'Copy diagnostics', () => unawaited(_copyDiagnostics())),
-                      _windowButton(Icons.minimize, 'Minimize', () => windowManager.minimize()),
-                      _windowButton(_windowMaximized ? Icons.filter_none : Icons.crop_square,
-                        _windowMaximized ? 'Restore' : 'Maximize', () async {
-                          final maximized = await windowManager.isMaximized();
-                          if (maximized) { await windowManager.unmaximize(); }
-                          else { await windowManager.maximize(); }
-                          if (mounted) {
-                            setState(() => _windowMaximized = !maximized);
-                          }
-                        }),
-                      _windowButton(Icons.close, 'Close', () => windowManager.close(), close: true),
+                      _windowButton(Icons.copy_all, 'Copy diagnostics',
+                          () => unawaited(_copyDiagnostics())),
+                      _windowButton(Icons.minimize, 'Minimize',
+                          () => windowManager.minimize()),
+                      _windowButton(
+                          _windowMaximized
+                              ? Icons.filter_none
+                              : Icons.crop_square,
+                          _windowMaximized ? 'Restore' : 'Maximize', () async {
+                        final maximized = await windowManager.isMaximized();
+                        if (maximized) {
+                          await windowManager.unmaximize();
+                        } else {
+                          await windowManager.maximize();
+                        }
+                        if (mounted) {
+                          setState(() => _windowMaximized = !maximized);
+                        }
+                      }),
+                      _windowButton(
+                          Icons.close, 'Close', () => windowManager.close(),
+                          close: true),
                     ],
                   ),
                 ),
               ),
             )
           : AppBar(
-              title: const Text('Instant Mirror', style: TextStyle(fontWeight: FontWeight.w700)),
+              title: const Text('Instant Mirror',
+                  style: TextStyle(fontWeight: FontWeight.w700)),
               actions: [
                 IconButton(
                   tooltip: 'Copy diagnostics',
@@ -383,7 +434,10 @@ class _HomePageState extends State<HomePage> {
                 ),
                 Padding(
                   padding: const EdgeInsets.only(right: 16),
-                  child: Icon(_running ? Icons.wifi_tethering : Icons.wifi_tethering_off,
+                  child: Icon(
+                      _running
+                          ? Icons.wifi_tethering
+                          : Icons.wifi_tethering_off,
                       color: _running ? Colors.greenAccent : Colors.white54),
                 ),
               ],
@@ -391,177 +445,199 @@ class _HomePageState extends State<HomePage> {
       body: _isWindows
           ? _buildWindowsMirrorSurface()
           : Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 760),
-          child: ListView(
-            padding: const EdgeInsets.all(24),
-            children: [
-              const SizedBox(height: 8),
-              const Icon(Icons.screen_share_rounded, size: 64, color: Color(0xFF9B8CFF)),
-              const SizedBox(height: 12),
-              Text(role, textAlign: TextAlign.center,
-                  style: Theme.of(context).textTheme.headlineSmall),
-              const SizedBox(height: 8),
-              Text(
-                _isWindows
-                    ? 'Keep this receiver open. Your phone can find it on the same Wi-Fi or hotspot.'
-                    : 'Find your Windows PC on the same Wi-Fi or phone hotspot. No internet is needed.',
-                textAlign: TextAlign.center,
-                style: const TextStyle(color: Colors.white60),
-              ),
-              const SizedBox(height: 20),
-              Card(
-                color: const Color(0xFF171A26),
-                child: Padding(
-                  padding: const EdgeInsets.all(18),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Text('Connection status', style: TextStyle(fontWeight: FontWeight.bold)),
-                      const SizedBox(height: 10),
-                      Text(_booting ? 'Initializing…' : _status,
-                          style: const TextStyle(color: Colors.white70)),
-                      const SizedBox(height: 16),
-                      SizedBox(
-                        width: double.infinity,
-                        child: FilledButton.icon(
-                          onPressed: _booting || (!_isWindows && !_isAndroid) ? null : _toggle,
-                          icon: Icon(_running ? Icons.stop : Icons.play_arrow),
-                          label: Text(_running
-                              ? 'Stop ${_isWindows ? 'receiver' : 'discovery'}'
-                              : 'Start ${_isWindows ? 'receiver' : 'search'}'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              if (_isWindows) ...[
-                const SizedBox(height: 20),
-                Text('New connection requests (${_pending.length})',
-                    style: Theme.of(context).textTheme.titleMedium),
-                if (_pending.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 10),
-                    child: Text('New phones will appear here for your approval.',
-                        style: TextStyle(color: Colors.white54)),
-                  ),
-                ..._pending.map((device) => Card(
-                      child: ListTile(
-                        leading: const Icon(Icons.phone_android),
-                        title: Text(device.name),
-                        subtitle: const Text('Not trusted yet'),
-                        trailing: Wrap(
-                          spacing: 4,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 760),
+                child: ListView(
+                  padding: const EdgeInsets.all(24),
+                  children: [
+                    const SizedBox(height: 8),
+                    const Icon(Icons.screen_share_rounded,
+                        size: 64, color: Color(0xFF9B8CFF)),
+                    const SizedBox(height: 12),
+                    Text(role,
+                        textAlign: TextAlign.center,
+                        style: Theme.of(context).textTheme.headlineSmall),
+                    const SizedBox(height: 8),
+                    Text(
+                      _isWindows
+                          ? 'Keep this receiver open. Your phone can find it on the same Wi-Fi or hotspot.'
+                          : 'Find your Windows PC on the same Wi-Fi or phone hotspot. No internet is needed.',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.white60),
+                    ),
+                    const SizedBox(height: 20),
+                    Card(
+                      color: const Color(0xFF171A26),
+                      child: Padding(
+                        padding: const EdgeInsets.all(18),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            IconButton(
-                              tooltip: 'Approve device',
-                              onPressed: () => _approve(device.id),
-                              icon: const Icon(Icons.check_circle, color: Colors.greenAccent),
-                            ),
-                            IconButton(
-                              tooltip: 'Reject device',
-                              onPressed: () => _reject(device.id),
-                              icon: const Icon(Icons.cancel, color: Colors.redAccent),
+                            const Text('Connection status',
+                                style: TextStyle(fontWeight: FontWeight.bold)),
+                            const SizedBox(height: 10),
+                            Text(_booting ? 'Initializing…' : _status,
+                                style: const TextStyle(color: Colors.white70)),
+                            const SizedBox(height: 16),
+                            SizedBox(
+                              width: double.infinity,
+                              child: FilledButton.icon(
+                                onPressed:
+                                    _booting || (!_isWindows && !_isAndroid)
+                                        ? null
+                                        : _toggle,
+                                icon: Icon(
+                                    _running ? Icons.stop : Icons.play_arrow),
+                                label: Text(_running
+                                    ? 'Stop ${_isWindows ? 'receiver' : 'discovery'}'
+                                    : 'Start ${_isWindows ? 'receiver' : 'search'}'),
+                              ),
                             ),
                           ],
                         ),
                       ),
-                    )),
-                const SizedBox(height: 14),
-                Text('Trusted devices (${_trusted.length})',
-                    style: Theme.of(context).textTheme.titleMedium),
-                ..._trusted.map((id) => ListTile(
-                      leading: const Icon(Icons.verified_user_outlined),
-                      title: Text('Device ${id.substring(0, id.length > 8 ? 8 : id.length)}'),
-                      trailing: IconButton(
-                        tooltip: 'Revoke trust',
-                        onPressed: () => _revoke(id),
-                        icon: const Icon(Icons.delete_outline),
-                      ),
-                    )),
-                if (_mirror != null && _rendererReady)
-                  Container(
-                    width: double.infinity,
-                    height: MediaQuery.sizeOf(context).height - 220,
-                    margin: const EdgeInsets.only(top: 16),
-                    decoration: BoxDecoration(
-                      color: Colors.black,
-                      borderRadius: BorderRadius.circular(16),
                     ),
-                    clipBehavior: Clip.antiAlias,
-                    child: RTCVideoView(
-                      _mirror!.renderer,
-                      objectFit: RTCVideoViewObjectFit.RTCVideoViewObjectFitContain,
-                    ),
-                  ),
-              ],
-              if (_isAndroid) ...[
-                const SizedBox(height: 18),
-                Card(
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                    child: Row(
-                      children: [
-                        const Expanded(child: Text('Stream quality')),
-                        DropdownButton<String>(
-                          value: _quality,
-                          items: const [
-                            DropdownMenuItem(value: 'low', child: Text('Low data')),
-                            DropdownMenuItem(value: 'balanced', child: Text('Balanced')),
-                            DropdownMenuItem(value: 'high', child: Text('High quality')),
-                          ],
-                          onChanged: _changeQuality,
+                    if (_isWindows) ...[
+                      const SizedBox(height: 20),
+                      Text('New connection requests (${_pending.length})',
+                          style: Theme.of(context).textTheme.titleMedium),
+                      if (_pending.isEmpty)
+                        const Padding(
+                          padding: EdgeInsets.symmetric(vertical: 10),
+                          child: Text(
+                              'New phones will appear here for your approval.',
+                              style: TextStyle(color: Colors.white54)),
                         ),
-                      ],
+                      ..._pending.map((device) => Card(
+                            child: ListTile(
+                              leading: const Icon(Icons.phone_android),
+                              title: Text(device.name),
+                              subtitle: const Text('Not trusted yet'),
+                              trailing: Wrap(
+                                spacing: 4,
+                                children: [
+                                  IconButton(
+                                    tooltip: 'Approve device',
+                                    onPressed: () => _approve(device.id),
+                                    icon: const Icon(Icons.check_circle,
+                                        color: Colors.greenAccent),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Reject device',
+                                    onPressed: () => _reject(device.id),
+                                    icon: const Icon(Icons.cancel,
+                                        color: Colors.redAccent),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          )),
+                      const SizedBox(height: 14),
+                      Text('Trusted devices (${_trusted.length})',
+                          style: Theme.of(context).textTheme.titleMedium),
+                      ..._trusted.map((id) => ListTile(
+                            leading: const Icon(Icons.verified_user_outlined),
+                            title: Text(
+                                'Device ${id.substring(0, id.length > 8 ? 8 : id.length)}'),
+                            trailing: IconButton(
+                              tooltip: 'Revoke trust',
+                              onPressed: () => _revoke(id),
+                              icon: const Icon(Icons.delete_outline),
+                            ),
+                          )),
+                      if (_mirror != null && _rendererReady)
+                        Container(
+                          width: double.infinity,
+                          height: MediaQuery.sizeOf(context).height - 220,
+                          margin: const EdgeInsets.only(top: 16),
+                          decoration: BoxDecoration(
+                            color: Colors.black,
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: RTCVideoView(
+                            _mirror!.renderer,
+                            objectFit: RTCVideoViewObjectFit
+                                .RTCVideoViewObjectFitContain,
+                          ),
+                        ),
+                    ],
+                    if (_isAndroid) ...[
+                      const SizedBox(height: 18),
+                      Card(
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 16, vertical: 8),
+                          child: Row(
+                            children: [
+                              const Expanded(child: Text('Stream quality')),
+                              DropdownButton<String>(
+                                value: _quality,
+                                items: const [
+                                  DropdownMenuItem(
+                                      value: 'low', child: Text('Low data')),
+                                  DropdownMenuItem(
+                                      value: 'balanced',
+                                      child: Text('Balanced')),
+                                  DropdownMenuItem(
+                                      value: 'high',
+                                      child: Text('High quality')),
+                                ],
+                                onChanged: _changeQuality,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      Text('Available PCs (${_devices.length})',
+                          style: Theme.of(context).textTheme.titleMedium),
+                      const SizedBox(height: 8),
+                      if (_devices.isEmpty)
+                        const Text(
+                            'No receiver found yet. Start the receiver on Windows and keep both devices on the same network.',
+                            style: TextStyle(color: Colors.white54))
+                      else
+                        ..._devices.map((device) => Card(
+                              child: ListTile(
+                                leading: const Icon(Icons.desktop_windows),
+                                title: Text(device.name),
+                                subtitle:
+                                    Text('${device.address}:${device.port}'),
+                                trailing: _connecting
+                                    ? const SizedBox(
+                                        width: 20,
+                                        height: 20,
+                                        child: CircularProgressIndicator(
+                                            strokeWidth: 2),
+                                      )
+                                    : const Icon(Icons.chevron_right),
+                                onTap:
+                                    _connecting ? null : () => _connect(device),
+                              ),
+                            )),
+                      if (_mirror != null && _rendererReady)
+                        Container(
+                          height: 240,
+                          margin: const EdgeInsets.only(top: 16),
+                          decoration: BoxDecoration(
+                            color: Colors.black,
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: RTCVideoView(_mirror!.renderer),
+                        ),
+                    ],
+                    const SizedBox(height: 20),
+                    const Text(
+                      'Android displays a system screen-capture permission prompt before sharing. Some phone hotspots block device-to-device traffic; those networks may not work until client isolation is disabled.',
+                      style: TextStyle(color: Colors.white38, fontSize: 12),
+                      textAlign: TextAlign.center,
                     ),
-                  ),
+                  ],
                 ),
-                const SizedBox(height: 20),
-                Text('Available PCs (${_devices.length})',
-                    style: Theme.of(context).textTheme.titleMedium),
-                const SizedBox(height: 8),
-                if (_devices.isEmpty)
-                  const Text('No receiver found yet. Start the receiver on Windows and keep both devices on the same network.',
-                      style: TextStyle(color: Colors.white54))
-                else
-                  ..._devices.map((device) => Card(
-                        child: ListTile(
-                          leading: const Icon(Icons.desktop_windows),
-                          title: Text(device.name),
-                          subtitle: Text('${device.address}:${device.port}'),
-                          trailing: _connecting
-                              ? const SizedBox(
-                                  width: 20,
-                                  height: 20,
-                                  child: CircularProgressIndicator(strokeWidth: 2),
-                                )
-                              : const Icon(Icons.chevron_right),
-                          onTap: _connecting ? null : () => _connect(device),
-                        ),
-                      )),
-                if (_mirror != null && _rendererReady)
-                  Container(
-                    height: 240,
-                    margin: const EdgeInsets.only(top: 16),
-                    decoration: BoxDecoration(
-                      color: Colors.black,
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: RTCVideoView(_mirror!.renderer),
-                  ),
-              ],
-              const SizedBox(height: 20),
-              const Text(
-                'Android displays a system screen-capture permission prompt before sharing. Some phone hotspots block device-to-device traffic; those networks may not work until client isolation is disabled.',
-                style: TextStyle(color: Colors.white38, fontSize: 12),
-                textAlign: TextAlign.center,
               ),
-            ],
-          ),
-        ),
-      ),
+            ),
     );
   }
 }

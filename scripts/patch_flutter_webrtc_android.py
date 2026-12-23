@@ -6,6 +6,7 @@ PACKAGE_VERSION = "1.8.0"
 RELATIVE_SOURCE = Path(
     "android/src/main/java/com/cloudwebrtc/webrtc/OrientationAwareScreenCapturer.java"
 )
+PATCH_MARKER = "instantMirrorSafeVirtualDisplayResize"
 REGISTER_OLD = "        mediaProjection.registerCallback(mediaProjectionCallback, surfaceTextureHelper.getHandler());"
 REGISTER_NEW = """        // Android 14+ reports the exact captured-content size on rotation.
         // Run on the SurfaceTextureHelper thread so VirtualDisplay and its
@@ -14,11 +15,17 @@ REGISTER_NEW = """        // Android 14+ reports the exact captured-content size
             @Override
             public void onStop() {
                 super.onStop();
+                android.util.Log.i("InstantMirror.Capture",
+                        timestamp() + " MediaProjection stopped; capturer will halt");
                 mediaProjectionCallback.onStop();
             }
 
             @Override
             public void onCapturedContentResize(int newWidth, int newHeight) {
+                android.util.Log.i("InstantMirror.Capture",
+                        timestamp() + " MediaProjection resize callback: "
+                                + width + "x" + height + " -> " + newWidth + "x" + newHeight
+                                + "; frames=" + numCapturedFrames);
                 if (newWidth <= 0 || newHeight <= 0) return;
                 if (newWidth == width && newHeight == height) return;
                 synchronized (OrientationAwareScreenCapturer.this) {
@@ -48,6 +55,9 @@ DISPLAY_LISTENER_NEW = """        mediaProjection.registerCallback(registeredMed
                 @Override public void onDisplayRemoved(int displayId) {}
                 @Override public void onDisplayChanged(int displayId) {
                     if (displayId == Display.DEFAULT_DISPLAY) {
+                        android.util.Log.i("InstantMirror.Capture",
+                                timestamp() + " Display rotation/size change; current capture "
+                                        + width + "x" + height + "; frames=" + numCapturedFrames);
                         updateCaptureDimensionsFromDisplay();
                     }
                 }
@@ -68,6 +78,8 @@ CREATE_NEW = """        if (virtualDisplay == null) {
         } else {
             resizeVirtualDisplay();
         }
+        android.util.Log.i("InstantMirror.Capture",
+                timestamp() + " Capturer started at " + width + "x" + height);
         capturerObserver.onCapturerStarted(true);"""
 
 
@@ -108,6 +120,87 @@ CHANGE_FORMAT_NEW = """            // Keep VirtualDisplay and SurfaceTexture cha
                         surfaceTextureHelper.getHandler(),
                         rotationResizeRunsOnCaptureThread);
             }"""
+ONFRAME_OLD = """        if (isDisposed || isStopped) return;
+        this.isPortrait = isDeviceOrientationPortrait();
+        final int max = Math.max(this.height, this.width);
+        final int min = Math.min(this.height, this.width);
+        final int newW = this.isPortrait ? min : max;
+        final int newH = this.isPortrait ? max : min;
+        // Avoid ANR: only enter changeCaptureFormat() (synchronized) when the dimensions actually change.
+        // Previously every frame took the lock, which widened the race window against stopCapture().
+        if (newW != this.oldWidth || newH != this.oldHeight) {
+            changeCaptureFormat(newW, newH, 15);
+        }
+        capturerObserver.onFrameCaptured(frame);"""
+ONFRAME_NEW = """        if (isDisposed || isStopped) return;
+        numCapturedFrames++;
+        this.isPortrait = isDeviceOrientationPortrait();
+        final int max = Math.max(this.height, this.width);
+        final int min = Math.min(this.height, this.width);
+        final int newW = this.isPortrait ? min : max;
+        final int newH = this.isPortrait ? max : min;
+        // Avoid ANR: only enter changeCaptureFormat() (synchronized) when the dimensions actually change.
+        // Previously every frame took the lock, which widened the race window against stopCapture().
+        if (newW != this.oldWidth || newH != this.oldHeight) {
+            android.util.Log.i("InstantMirror.Capture",
+                    timestamp() + " Rotation detected from frame/display metrics: "
+                            + oldWidth + "x" + oldHeight + " -> " + newW + "x" + newH
+                            + "; frame=" + frame.getBuffer().getWidth() + "x"
+                            + frame.getBuffer().getHeight()
+                            + "; frames=" + numCapturedFrames);
+            changeCaptureFormat(newW, newH, 15);
+        } else if (numCapturedFrames == 1 || numCapturedFrames % 120 == 0) {
+            android.util.Log.i("InstantMirror.Capture",
+                    timestamp() + " Captured frame #" + numCapturedFrames + " "
+                            + frame.getBuffer().getWidth() + "x"
+                            + frame.getBuffer().getHeight()
+                            + "; capture format " + width + "x" + height);
+        }
+        capturerObserver.onFrameCaptured(frame);"""
+RESIZE_OLD = """    private void resizeVirtualDisplay() {
+        updateSurfaceTextureSize();
+        virtualDisplay.resize(width, height, VIRTUAL_DISPLAY_DPI);
+        final Surface oldSurface = virtualDisplaySurface;
+        virtualDisplaySurface = new Surface(surfaceTextureHelper.getSurfaceTexture());
+        virtualDisplay.setSurface(virtualDisplaySurface);
+        if (oldSurface != null) {
+            oldSurface.release();
+        }
+    }"""
+RESIZE_NEW = """    private void resizeVirtualDisplay() {
+        // instantMirrorSafeVirtualDisplayResize:
+        // Android 14+ can abandon the SurfaceTexture BufferQueue if the output
+        // buffer size changes while the old Surface is still attached. Detach
+        // first, then resize both the SurfaceTexture and VirtualDisplay, then
+        // attach a fresh Surface. Skipping the detach is what stops frames
+        // after portrait/landscape rotation.
+        android.util.Log.i("InstantMirror.Capture",
+                timestamp() + " Resizing VirtualDisplay to " + width + "x" + height
+                        + "; frames=" + numCapturedFrames);
+        try {
+            if (virtualDisplay != null) {
+                virtualDisplay.setSurface(null);
+            }
+            releaseVirtualDisplaySurface();
+            updateSurfaceTextureSize();
+            if (virtualDisplay != null) {
+                virtualDisplay.resize(width, height, VIRTUAL_DISPLAY_DPI);
+                virtualDisplaySurface = new Surface(surfaceTextureHelper.getSurfaceTexture());
+                virtualDisplay.setSurface(virtualDisplaySurface);
+            }
+            android.util.Log.i("InstantMirror.Capture",
+                    timestamp() + " VirtualDisplay resize complete at " + width + "x" + height);
+        } catch (RuntimeException error) {
+            android.util.Log.e("InstantMirror.Capture",
+                    timestamp() + " VirtualDisplay resize failed", error);
+        }
+    }"""
+STOP_OLD = "        isStopped = true;\n"
+STOP_NEW = """        isStopped = true;
+        android.util.Log.i("InstantMirror.Capture",
+                timestamp() + " Capturer stopped after " + numCapturedFrames + " frames");
+"""
+
 
 def cache_roots():
     roots = []
@@ -138,16 +231,38 @@ def locate_package():
         "Run flutter pub get before this script."
     )
 
+def ensure_helpers(text):
+    if "private String timestamp()" in text:
+        return text
+    helper = """
+    private String timestamp() {
+        return new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", java.util.Locale.US)
+                .format(new java.util.Date());
+    }
+
+"""
+    anchor = "    private boolean isDeviceOrientationPortrait() {\n"
+    if anchor not in text:
+        raise SystemExit("Could not locate orientation helper for capture diagnostics")
+    return text.replace(anchor, helper + anchor, 1)
+
 def main():
     package = locate_package()
     source = package / RELATIVE_SOURCE
     text = source.read_text(encoding="utf-8")
-    marker = "rotationResizeRunsOnCaptureThread"
-    if marker in text:
+    if PATCH_MARKER in text:
         print("flutter_webrtc Android rotation patch already applied")
         return
 
-    required = [REGISTER_OLD, UNREGISTER_OLD, CREATE_OLD, CHANGE_FORMAT_OLD]
+    required = [
+        REGISTER_OLD,
+        UNREGISTER_OLD,
+        CREATE_OLD,
+        CHANGE_FORMAT_OLD,
+        ONFRAME_OLD,
+        RESIZE_OLD,
+        STOP_OLD,
+    ]
     if any(snippet not in text for snippet in required):
         raise SystemExit(
             "flutter_webrtc Android capturer source did not match the expected 1.8.0 layout; "
@@ -199,13 +314,21 @@ def main():
     text = text.replace(UNREGISTER_OLD, UNREGISTER_NEW, 1)
     text = text.replace(CREATE_OLD, CREATE_NEW, 1)
     text = text.replace(CHANGE_FORMAT_OLD, CHANGE_FORMAT_NEW, 1)
+    text = text.replace(ONFRAME_OLD, ONFRAME_NEW, 1)
+    text = text.replace(RESIZE_OLD, RESIZE_NEW, 1)
+    text = text.replace(STOP_OLD, STOP_NEW, 1)
 
     stop_anchor = "        isStopped = true;\n"
-    if stop_anchor not in text:
+    # Display listener cleanup still belongs in stopCapture; logging was inserted above.
+    listener_cleanup_anchor = """        isStopped = true;
+        android.util.Log.i("InstantMirror.Capture",
+                timestamp() + " Capturer stopped after " + numCapturedFrames + " frames");
+"""
+    if listener_cleanup_anchor not in text:
         raise SystemExit("Could not locate capturer stop block")
     text = text.replace(
-        stop_anchor,
-        stop_anchor + """        if (displayManager != null && displayListener != null) {
+        listener_cleanup_anchor,
+        listener_cleanup_anchor + """        if (displayManager != null && displayListener != null) {
             displayManager.unregisterDisplayListener(displayListener);
             displayListener = null;
         }
@@ -223,6 +346,9 @@ def main():
         final Display display = windowManager.getDefaultDisplay();
         final DisplayMetrics metrics = new DisplayMetrics();
         display.getRealMetrics(metrics);
+        android.util.Log.i("InstantMirror.Capture",
+                timestamp() + " Display metrics " + metrics.widthPixels + "x" + metrics.heightPixels
+                        + "; capture was " + width + "x" + height);
         if (metrics.widthPixels > 0 && metrics.heightPixels > 0) {
             changeCaptureFormat(metrics.widthPixels, metrics.heightPixels, 15);
         }
@@ -231,6 +357,7 @@ def main():
 """ + orientation_anchor,
         1,
     )
+    text = ensure_helpers(text)
 
     source.write_text(text, encoding="utf-8")
     print(f"Applied Android rotation resize patch to {source}")

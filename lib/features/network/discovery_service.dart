@@ -5,7 +5,11 @@ import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
 class MirrorDevice {
-  const MirrorDevice({required this.id, required this.name, required this.address, required this.port});
+  const MirrorDevice(
+      {required this.id,
+      required this.name,
+      required this.address,
+      required this.port});
   final String id;
   final String name;
   final String address;
@@ -17,7 +21,8 @@ class DiscoveryService {
   static const int signalingPort = 47832;
   static const String protocol = 'instant-mirror/1';
   final ValueNotifier<List<MirrorDevice>> devices = ValueNotifier([]);
-  final ValueNotifier<String> status = ValueNotifier('Ready to discover devices');
+  final ValueNotifier<String> status =
+      ValueNotifier('Ready to discover devices');
   final String deviceId = const Uuid().v4();
   RawDatagramSocket? _socket;
   Timer? _probeTimer;
@@ -40,7 +45,8 @@ class DiscoveryService {
       status.value = 'Receiver discovery is active on UDP $discoveryPort';
     } else {
       status.value = 'Searching local network for Windows receivers…';
-      _probeTimer = Timer.periodic(const Duration(seconds: 2), (_) => _broadcastProbe());
+      _probeTimer =
+          Timer.periodic(const Duration(seconds: 2), (_) => _broadcastProbe());
       _broadcastProbe();
     }
   }
@@ -51,7 +57,8 @@ class DiscoveryService {
       'type': 'discover',
       'deviceId': deviceId,
     });
-    _socket?.send(utf8.encode(message), InternetAddress('255.255.255.255'), discoveryPort);
+    _socket?.send(utf8.encode(message), InternetAddress('255.255.255.255'),
+        discoveryPort);
   }
 
   void _onDatagram(RawSocketEvent event) {
@@ -59,7 +66,8 @@ class DiscoveryService {
     final datagram = _socket?.receive();
     if (datagram == null) return;
     try {
-      final data = jsonDecode(utf8.decode(datagram.data)) as Map<String, dynamic>;
+      final data =
+          jsonDecode(utf8.decode(datagram.data)) as Map<String, dynamic>;
       if (data['protocol'] != protocol || data['deviceId'] == deviceId) return;
       if (_receiver && data['type'] == 'discover') {
         final response = jsonEncode({
