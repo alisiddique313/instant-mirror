@@ -1,7 +1,7 @@
 name: instant_mirror
 description: Local-network Android to Windows screen mirroring.
 publish_to: 'none'
-version: 1.0.28
+version: 1.0.29
 environment:
   sdk: '>=3.5.0 <4.0.0'
 dependencies:
