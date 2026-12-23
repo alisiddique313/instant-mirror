@@ -6,7 +6,8 @@ PACKAGE_VERSION = "1.8.0"
 RELATIVE_SOURCE = Path(
     "android/src/main/java/com/cloudwebrtc/webrtc/OrientationAwareScreenCapturer.java"
 )
-PATCH_MARKER = "instantMirrorSafeVirtualDisplayResize"
+PATCH_MARKER = "instantMirrorStableRotationResize"
+PREVIOUS_SAFE_PATCH_MARKER = "instantMirrorSafeVirtualDisplayResize"
 PREVIOUS_PATCH_MARKER = "rotationResizeRunsOnCaptureThread"
 COALESCING_MARKER = "rotationCallbacksOwnCaptureDimensions"
 REGISTER_OLD = "        mediaProjection.registerCallback(mediaProjectionCallback, surfaceTextureHelper.getHandler());"
@@ -29,6 +30,8 @@ REGISTER_NEW = """        // Android 14+ reports the exact captured-content size
                                 + width + "x" + height + " -> " + newWidth + "x" + newHeight
                                 + "; frames=" + numCapturedFrames);
                 if (newWidth <= 0 || newHeight <= 0) return;
+                platformCaptureWidth = newWidth;
+                platformCaptureHeight = newHeight;
                 if (newWidth == width && newHeight == height) return;
                 synchronized (OrientationAwareScreenCapturer.this) {
                     if (isDisposed || isStopped) return;
@@ -80,6 +83,8 @@ CREATE_NEW = """        if (virtualDisplay == null) {
         } else {
             resizeVirtualDisplay();
         }
+        lastGoodCaptureWidth = width;
+        lastGoodCaptureHeight = height;
         android.util.Log.i("InstantMirror.Capture",
                 timestamp() + " Capturer started at " + width + "x" + height);
         capturerObserver.onCapturerStarted(true);"""
@@ -134,9 +139,53 @@ ONFRAME_OLD = """        if (isDisposed || isStopped) return;
             changeCaptureFormat(newW, newH, 15);
         }
         capturerObserver.onFrameCaptured(frame);"""
+ONFRAME_V1 = """        if (isDisposed || isStopped) return;
+        numCapturedFrames++;
+        this.isPortrait = isDeviceOrientationPortrait();
+        final int max = Math.max(this.height, this.width);
+        final int min = Math.min(this.height, this.width);
+        final int newW = this.isPortrait ? min : max;
+        final int newH = this.isPortrait ? max : min;
+        // Avoid ANR: only enter changeCaptureFormat() (synchronized) when the dimensions actually change.
+        // Previously every frame took the lock, which widened the race window against stopCapture().
+        if (newW != this.oldWidth || newH != this.oldHeight) {
+            android.util.Log.i("InstantMirror.Capture",
+                    timestamp() + " Rotation detected from frame/display metrics: "
+                            + oldWidth + "x" + oldHeight + " -> " + newW + "x" + newH
+                            + "; frame=" + frame.getBuffer().getWidth() + "x"
+                            + frame.getBuffer().getHeight()
+                            + "; frames=" + numCapturedFrames);
+            changeCaptureFormat(newW, newH, 15);
+        } else if (numCapturedFrames == 1 || numCapturedFrames % 120 == 0) {
+            android.util.Log.i("InstantMirror.Capture",
+                    timestamp() + " Captured frame #" + numCapturedFrames + " "
+                            + frame.getBuffer().getWidth() + "x"
+                            + frame.getBuffer().getHeight()
+                            + "; capture format " + width + "x" + height);
+        }
+        capturerObserver.onFrameCaptured(frame);"""
 ONFRAME_NEW = """        if (isDisposed || isStopped) return;
         numCapturedFrames++;
         this.isPortrait = isDeviceOrientationPortrait();
+        // Display metrics can lag MediaProjection.onCapturedContentResize().
+        // If a frame immediately resizes back to the stale portrait/landscape
+        // metrics, VirtualDisplay is torn down again and the Windows view goes black.
+        if (platformCaptureWidth > 0 && platformCaptureHeight > 0) {
+            final boolean platformPortrait = platformCaptureHeight > platformCaptureWidth;
+            if (this.isPortrait != platformPortrait) {
+                if (numCapturedFrames == 1 || numCapturedFrames % 30 == 0) {
+                    android.util.Log.i("InstantMirror.Capture",
+                            timestamp() + " Ignoring stale display metrics after platform resize; metrics portrait="
+                                    + this.isPortrait + "; platform capture "
+                                    + platformCaptureWidth + "x" + platformCaptureHeight
+                                    + "; frame=" + frame.getRotatedWidth() + "x"
+                                    + frame.getRotatedHeight()
+                                    + "; frames=" + numCapturedFrames);
+                }
+                capturerObserver.onFrameCaptured(frame);
+                return;
+            }
+        }
         final int max = Math.max(this.height, this.width);
         final int min = Math.min(this.height, this.width);
         final int newW = this.isPortrait ? min : max;
@@ -169,7 +218,7 @@ RESIZE_OLD = """    private void resizeVirtualDisplay() {
             oldSurface.release();
         }
     }"""
-RESIZE_NEW = """    private void resizeVirtualDisplay() {
+RESIZE_V1 = """    private void resizeVirtualDisplay() {
         // instantMirrorSafeVirtualDisplayResize:
         // Android 14+ can abandon the SurfaceTexture BufferQueue if the output
         // buffer size changes while the old Surface is still attached. Detach
@@ -195,6 +244,54 @@ RESIZE_NEW = """    private void resizeVirtualDisplay() {
         } catch (RuntimeException error) {
             android.util.Log.e("InstantMirror.Capture",
                     timestamp() + " VirtualDisplay resize failed", error);
+        }
+    }"""
+RESIZE_NEW = """    private void resizeVirtualDisplay() {
+        // instantMirrorStableRotationResize:
+        // Android 14+ allows only one VirtualDisplay per MediaProjection, so
+        // rotation must resize the existing display. Detach the old Surface
+        // before changing the SurfaceTexture buffer size, then attach a fresh
+        // Surface. If that resize fails, restore the last working Surface so
+        // capture does not stay detached and paint a black Windows frame.
+        android.util.Log.i("InstantMirror.Capture",
+                timestamp() + " Resizing VirtualDisplay to " + width + "x" + height
+                        + "; frames=" + numCapturedFrames);
+        try {
+            if (virtualDisplay != null) {
+                virtualDisplay.setSurface(null);
+            }
+            releaseVirtualDisplaySurface();
+            updateSurfaceTextureSize();
+            if (virtualDisplay != null) {
+                virtualDisplay.resize(width, height, VIRTUAL_DISPLAY_DPI);
+                virtualDisplaySurface = new Surface(surfaceTextureHelper.getSurfaceTexture());
+                virtualDisplay.setSurface(virtualDisplaySurface);
+            }
+            lastGoodCaptureWidth = width;
+            lastGoodCaptureHeight = height;
+            android.util.Log.i("InstantMirror.Capture",
+                    timestamp() + " VirtualDisplay resize complete at " + width + "x" + height);
+        } catch (RuntimeException error) {
+            android.util.Log.e("InstantMirror.Capture",
+                    timestamp() + " VirtualDisplay resize failed", error);
+            try {
+                if (virtualDisplay != null && lastGoodCaptureWidth > 0 && lastGoodCaptureHeight > 0) {
+                    width = lastGoodCaptureWidth;
+                    height = lastGoodCaptureHeight;
+                    oldWidth = lastGoodCaptureWidth;
+                    oldHeight = lastGoodCaptureHeight;
+                    updateSurfaceTextureSize();
+                    virtualDisplay.resize(width, height, VIRTUAL_DISPLAY_DPI);
+                    virtualDisplaySurface = new Surface(surfaceTextureHelper.getSurfaceTexture());
+                    virtualDisplay.setSurface(virtualDisplaySurface);
+                    android.util.Log.i("InstantMirror.Capture",
+                            timestamp() + " Restored VirtualDisplay Surface at "
+                                    + width + "x" + height);
+                }
+            } catch (RuntimeException restoreError) {
+                android.util.Log.e("InstantMirror.Capture",
+                        timestamp() + " VirtualDisplay Surface restore failed", restoreError);
+            }
         }
     }"""
 STOP_OLD = "        isStopped = true;\n"
@@ -311,7 +408,9 @@ def upgrade_previous_patch(text):
                         timestamp() + " MediaProjection resize callback: "
                                 + width + "x" + height + " -> " + newWidth + "x" + newHeight
                                 + "; frames=" + numCapturedFrames);
-                if (newWidth <= 0 || newHeight <= 0) return;"""
+                if (newWidth <= 0 || newHeight <= 0) return;
+                platformCaptureWidth = newWidth;
+                platformCaptureHeight = newHeight;"""
     if previous_resize_cb in text:
         text = text.replace(previous_resize_cb, logged_resize_cb, 1)
 
@@ -328,7 +427,9 @@ def upgrade_previous_patch(text):
         text = text.replace(previous_display_change, logged_display_change, 1)
 
     previous_started = """        capturerObserver.onCapturerStarted(true);"""
-    logged_started = """        android.util.Log.i("InstantMirror.Capture",
+    logged_started = """        lastGoodCaptureWidth = width;
+        lastGoodCaptureHeight = height;
+        android.util.Log.i("InstantMirror.Capture",
                 timestamp() + " Capturer started at " + width + "x" + height);
         capturerObserver.onCapturerStarted(true);"""
     if previous_started in text and "Capturer started at" not in text:
@@ -351,7 +452,60 @@ def upgrade_previous_patch(text):
     if previous_display_metrics in text:
         text = text.replace(previous_display_metrics, logged_display_metrics, 1)
 
-    return ensure_helpers(text)
+    return ensure_rotation_fields(ensure_helpers(text))
+
+
+def ensure_rotation_fields(text):
+    additions = []
+    if "private MediaProjection.Callback registeredMediaProjectionCallback;" not in text:
+        raise SystemExit("Could not locate registered MediaProjection callback field")
+    if "private int lastGoodCaptureWidth;" not in text:
+        additions.append("    private int lastGoodCaptureWidth;")
+        additions.append("    private int lastGoodCaptureHeight;")
+    if "private volatile int platformCaptureWidth;" not in text:
+        additions.append("    private volatile int platformCaptureWidth;")
+        additions.append("    private volatile int platformCaptureHeight;")
+    if additions:
+        anchor = "    private MediaProjection.Callback registeredMediaProjectionCallback;\n"
+        text = text.replace(anchor, anchor + "\n".join(additions) + "\n", 1)
+    if "platformCaptureWidth = newWidth;" not in text:
+        old = """                if (newWidth <= 0 || newHeight <= 0) return;
+                if (newWidth == width && newHeight == height) return;"""
+        new = """                if (newWidth <= 0 || newHeight <= 0) return;
+                platformCaptureWidth = newWidth;
+                platformCaptureHeight = newHeight;
+                if (newWidth == width && newHeight == height) return;"""
+        if old not in text:
+            raise SystemExit("Could not record MediaProjection captured-content size")
+        text = text.replace(old, new, 1)
+    if "lastGoodCaptureWidth = width;" not in text:
+        old = """        android.util.Log.i("InstantMirror.Capture",
+                timestamp() + " Capturer started at " + width + "x" + height);"""
+        new = """        lastGoodCaptureWidth = width;
+        lastGoodCaptureHeight = height;
+        android.util.Log.i("InstantMirror.Capture",
+                timestamp() + " Capturer started at " + width + "x" + height);"""
+        if old not in text:
+            raise SystemExit("Could not record the initial capture size")
+        text = text.replace(old, new, 1)
+    return text
+
+
+def upgrade_v1_safe_resize_patch(text):
+    """Upgrade the 1.0.26/1.0.27 cache that already detaches the Surface."""
+    if RESIZE_V1 not in text:
+        raise SystemExit(
+            "Cached flutter_webrtc capturer has the previous safe-resize patch, "
+            "but resizeVirtualDisplay() did not match that layout."
+        )
+    text = text.replace(RESIZE_V1, RESIZE_NEW, 1)
+    if ONFRAME_V1 not in text:
+        raise SystemExit(
+            "Cached flutter_webrtc capturer has the previous safe-resize patch, "
+            "but onFrame() did not match that layout."
+        )
+    text = text.replace(ONFRAME_V1, ONFRAME_NEW, 1)
+    return ensure_rotation_fields(text)
 
 
 def assert_patched(text):
@@ -361,6 +515,9 @@ def assert_patched(text):
         "numCapturedFrames++",
         "virtualDisplay.setSurface(null)",
         "InstantMirror.Capture",
+        "platformCaptureWidth",
+        "Ignoring stale display metrics after platform resize",
+        "Restored VirtualDisplay Surface at",
     ]
     missing = [item for item in required if item not in text]
     if missing:
@@ -379,6 +536,13 @@ def main():
     text = source.read_text(encoding="utf-8")
     if PATCH_MARKER in text:
         print("flutter_webrtc Android rotation patch already applied")
+        return
+
+    if PREVIOUS_SAFE_PATCH_MARKER in text:
+        text = upgrade_v1_safe_resize_patch(text)
+        assert_patched(text)
+        source.write_text(text, encoding="utf-8")
+        print(f"Upgraded cached Android rotation patch in {source}")
         return
 
     if PREVIOUS_PATCH_MARKER in text:
@@ -418,7 +582,12 @@ def main():
         raise SystemExit("Could not locate MediaProjection field in flutter_webrtc capturer")
     text = text.replace(
         field_anchor,
-        field_anchor + "    private MediaProjection.Callback registeredMediaProjectionCallback;\n",
+        field_anchor
+        + "    private MediaProjection.Callback registeredMediaProjectionCallback;\n"
+        + "    private int lastGoodCaptureWidth;\n"
+        + "    private int lastGoodCaptureHeight;\n"
+        + "    private volatile int platformCaptureWidth;\n"
+        + "    private volatile int platformCaptureHeight;\n",
         1,
     )
 
