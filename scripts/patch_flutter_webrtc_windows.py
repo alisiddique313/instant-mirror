@@ -4,7 +4,26 @@ import re
 
 PACKAGE_VERSION = "1.8.0"
 RELATIVE_SOURCE = Path("common/cpp/src/flutter_peerconnection.cc")
+BASE_SOURCE = Path("common/cpp/src/flutter_webrtc_base.cc")
 PATCH_MARKER = "instantMirrorWindowsAudioPlayout"
+BASE_PATCH_MARKER = "instantMirrorWindowsAudioPlayoutInit"
+
+BASE_INIT_OLD = """  audio_device_ = factory_->GetAudioDevice();
+  video_device_ = factory_->GetVideoDevice();
+"""
+
+BASE_INIT_NEW = """  audio_device_ = factory_->GetAudioDevice();
+  // instantMirrorWindowsAudioPlayoutInit: subscribe-only receivers never call
+  // getUserMedia, so select the default speaker as soon as the ADM exists.
+  if (audio_device_.get()) {
+    const int16_t playout_devices = audio_device_->PlayoutDevices();
+    if (playout_devices > 0) {
+      audio_device_->SetPlayoutDevice(0);
+      audio_device_->SetSpeakerVolume(255);
+    }
+  }
+  video_device_ = factory_->GetVideoDevice();
+"""
 
 PLAYOUT_SNIPPET = """    // instantMirrorWindowsAudioPlayout: the Windows receiver never calls
     // getUserMedia, and flutter_webrtc 1.8.0 only selects a playout device
@@ -15,6 +34,7 @@ PLAYOUT_SNIPPET = """    // instantMirrorWindowsAudioPlayout: the Windows receiv
       const int16_t playout_devices = base_->audio_device_->PlayoutDevices();
       if (playout_devices > 0) {
         base_->audio_device_->SetPlayoutDevice(0);
+        base_->audio_device_->SetSpeakerVolume(255);
       }
     }
 """
@@ -128,6 +148,23 @@ def restore_broken_helper_patch(text):
     return text
 
 
+def apply_windows_audio_device_init_patch(package):
+    source = package / BASE_SOURCE
+    if not source.exists():
+        raise SystemExit(f"Missing flutter_webrtc Windows base source: {source}")
+    text = source.read_text(encoding="utf-8")
+    if BASE_PATCH_MARKER in text:
+        print("flutter_webrtc Windows audio device init patch already applied")
+        return
+    if BASE_INIT_OLD not in text:
+        raise SystemExit("Could not locate flutter_webrtc audio device init for playout")
+    text = text.replace(BASE_INIT_OLD, BASE_INIT_NEW, 1)
+    if BASE_PATCH_MARKER not in text:
+        raise SystemExit("Windows audio device init patch was incomplete")
+    source.write_text(text, encoding="utf-8")
+    print(f"Applied Windows playback audio device init patch in {package}")
+
+
 def apply_windows_audio_playout_patch(package):
     source = package / RELATIVE_SOURCE
     if not source.exists():
@@ -139,8 +176,15 @@ def apply_windows_audio_playout_patch(package):
         and "base_->audio_device_->SetPlayoutDevice(0);" in text
         and "EnsureInstantMirrorWindowsAudioPlayout" not in text
     ):
+        if "base_->audio_device_->SetSpeakerVolume(255);" not in text:
+            text = text.replace(
+                "        base_->audio_device_->SetPlayoutDevice(0);\n",
+                "        base_->audio_device_->SetPlayoutDevice(0);\n"
+                "        base_->audio_device_->SetSpeakerVolume(255);\n",
+            )
         source.write_text(text, encoding="utf-8")
         print("flutter_webrtc Windows audio playout patch already applied")
+        apply_windows_audio_device_init_patch(package)
         return
 
     if ON_ADD_TRACK_OLD not in text:
@@ -158,6 +202,7 @@ def apply_windows_audio_playout_patch(package):
         raise SystemExit("Windows audio playout patch was incomplete")
     source.write_text(text, encoding="utf-8")
     print(f"Applied Windows playback audio playout patch in {package}")
+    apply_windows_audio_device_init_patch(package)
 
 
 def main():
