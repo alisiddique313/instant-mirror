@@ -1,6 +1,6 @@
 /// Visible build label.
 ///
-/// Staging builds show `staging-1.2.3`.
+/// Staging builds show `staging-1.2.5`.
 /// Release builds show the GitHub release tag, for example `v1.0.30`.
 class AppVersionLabel {
   static const channel = String.fromEnvironment(
@@ -9,7 +9,7 @@ class AppVersionLabel {
   );
   static const version = String.fromEnvironment(
     'APP_VERSION',
-    defaultValue: 'staging-1.2.3',
+    defaultValue: 'staging-1.2.5',
   );
 
   static String get text {
@@ -17,7 +17,7 @@ class AppVersionLabel {
       return version.startsWith('v') ? version : 'v$version';
     }
     if (version.isEmpty) {
-      return 'staging-1.2.3';
+      return 'staging-1.2.5';
     }
     return version.startsWith('staging') ? version : 'staging-$version';
   }

@@ -40,7 +40,7 @@ jobs:
           pubspec_version="${pubspec_version%%+*}"
           if [ "$branch" = "staging" ]; then
             if [ -z "$pubspec_version" ]; then
-              pubspec_version="1.2.3"
+              pubspec_version="1.2.5"
             fi
             IFS='.' read -r major minor patch <<< "$pubspec_version"
             build_number=$((major * 1000000 + minor * 1000 + patch))
