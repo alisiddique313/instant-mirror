@@ -18,6 +18,7 @@ permissions = [
     "android.permission.FOREGROUND_SERVICE",
     "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION",
     "android.permission.POST_NOTIFICATIONS",
+    "android.permission.RECORD_AUDIO",
 ]
 for permission in permissions:
     tag = f'    <uses-permission android:name="{permission}" />'
