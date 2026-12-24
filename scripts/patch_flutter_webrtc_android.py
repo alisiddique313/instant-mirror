@@ -1132,6 +1132,106 @@ def assert_patched(text):
         )
 
 
+AUDIO_PROJECTION_MARKER = "instantMirrorPlaybackAudioProjection"
+AUDIO_BUFFER_MARKER = "instantMirrorPlaybackAudioBuffer"
+HANDLER_SOURCE = Path(
+    "android/src/main/java/com/cloudwebrtc/webrtc/MethodCallHandlerImpl.java"
+)
+PLAYBACK_AUDIO_SOURCE = Path(
+    "android/src/main/java/com/cloudwebrtc/webrtc/InstantMirrorPlaybackAudio.java"
+)
+
+
+def apply_playback_audio_patch(package):
+    helper_src = Path(__file__).resolve().parent.parent / "platform" / "android" / "InstantMirrorPlaybackAudio.java"
+    if not helper_src.exists():
+        raise SystemExit(f"Missing playback audio helper: {helper_src}")
+    helper_dst = package / PLAYBACK_AUDIO_SOURCE
+    helper_dst.write_text(helper_src.read_text(encoding="utf-8"), encoding="utf-8")
+
+    capturer = package / RELATIVE_SOURCE
+    capturer_text = capturer.read_text(encoding="utf-8")
+    if AUDIO_PROJECTION_MARKER not in capturer_text:
+        field_anchor = "    private MediaProjection mediaProjection;\n"
+        if field_anchor not in capturer_text:
+            raise SystemExit("Could not locate MediaProjection field for playback audio")
+        capturer_text = capturer_text.replace(
+            field_anchor,
+            field_anchor
+            + "    private static volatile MediaProjection instantMirrorActiveMediaProjection; // "
+            + AUDIO_PROJECTION_MARKER
+            + "\n",
+            1,
+        )
+        projection_anchor = """        mediaProjection = mediaProjectionManager.getMediaProjection(
+                Activity.RESULT_OK, mediaProjectionPermissionResultData);
+"""
+        if projection_anchor not in capturer_text:
+            raise SystemExit("Could not locate MediaProjection creation for playback audio")
+        capturer_text = capturer_text.replace(
+            projection_anchor,
+            projection_anchor + "        instantMirrorActiveMediaProjection = mediaProjection;\n",
+            1,
+        )
+        stop_anchor = """                    mediaProjection.stop();
+                    mediaProjection = null;
+"""
+        if stop_anchor not in capturer_text:
+            raise SystemExit("Could not locate MediaProjection stop for playback audio")
+        capturer_text = capturer_text.replace(
+            stop_anchor,
+            stop_anchor + "                    instantMirrorActiveMediaProjection = null;\n",
+            1,
+        )
+        getter_anchor = "    private boolean isDeviceOrientationPortrait() {\n"
+        if getter_anchor not in capturer_text:
+            raise SystemExit("Could not locate capturer helper for playback audio getter")
+        capturer_text = capturer_text.replace(
+            getter_anchor,
+            """    public static MediaProjection instantMirrorMediaProjection() {
+        return instantMirrorActiveMediaProjection;
+    }
+
+"""
+            + getter_anchor,
+            1,
+        )
+        capturer.write_text(capturer_text, encoding="utf-8")
+
+    handler = package / HANDLER_SOURCE
+    handler_text = handler.read_text(encoding="utf-8")
+    if AUDIO_BUFFER_MARKER not in handler_text:
+        callback_anchor = "    audioDeviceModuleBuilder.setSamplesReadyCallback(recordSamplesReadyCallbackAdapter);\n"
+        if callback_anchor not in handler_text:
+            raise SystemExit("Could not locate flutter_webrtc audio device builder")
+        handler_text = handler_text.replace(
+            callback_anchor,
+            """    // instantMirrorPlaybackAudioBuffer: replace microphone samples with phone
+    // playback audio and disable speech processing that would damage media sound.
+    audioDeviceModuleBuilder
+            .setUseHardwareAcousticEchoCanceler(false)
+            .setUseHardwareNoiseSuppressor(false)
+            .setAudioBufferCallback(InstantMirrorPlaybackAudio.audioBufferCallback());
+"""
+            + callback_anchor,
+            1,
+        )
+        handler.write_text(handler_text, encoding="utf-8")
+
+    capturer_text = capturer.read_text(encoding="utf-8")
+    handler_text = handler.read_text(encoding="utf-8")
+    missing = []
+    if AUDIO_PROJECTION_MARKER not in capturer_text or "instantMirrorMediaProjection()" not in capturer_text:
+        missing.append("capturer MediaProjection accessor")
+    if AUDIO_BUFFER_MARKER not in handler_text:
+        missing.append("audio buffer callback")
+    if not helper_dst.exists():
+        missing.append("InstantMirrorPlaybackAudio.java")
+    if missing:
+        raise SystemExit("Playback audio patch was incomplete; missing: " + ", ".join(missing))
+    print(f"Applied Android playback audio patch in {package}")
+
+
 def main():
     package = locate_package()
     source = package / RELATIVE_SOURCE
@@ -1142,8 +1242,9 @@ def main():
             assert_patched(repaired)
             source.write_text(repaired, encoding="utf-8")
             print(f"Repaired cached Android rotation patch in {source}")
-            return
-        print("flutter_webrtc Android rotation patch already applied")
+        else:
+            print("flutter_webrtc Android rotation patch already applied")
+        apply_playback_audio_patch(package)
         return
 
     if PREVIOUS_STABLE_PATCH_MARKER in text:
@@ -1151,6 +1252,7 @@ def main():
         assert_patched(text)
         source.write_text(text, encoding="utf-8")
         print(f"Upgraded cached Android rotation patch in {source}")
+        apply_playback_audio_patch(package)
         return
 
     if PREVIOUS_SAFE_PATCH_MARKER in text:
@@ -1160,6 +1262,7 @@ def main():
         assert_patched(text)
         source.write_text(text, encoding="utf-8")
         print(f"Upgraded cached Android rotation patch in {source}")
+        apply_playback_audio_patch(package)
         return
 
     if PREVIOUS_PATCH_MARKER in text:
@@ -1167,7 +1270,9 @@ def main():
         assert_patched(text)
         source.write_text(text, encoding="utf-8")
         print(f"Upgraded cached Android rotation patch in {source}")
+        apply_playback_audio_patch(package)
         return
+
 
     required = {
         "REGISTER_OLD": REGISTER_OLD,
@@ -1287,6 +1392,7 @@ def main():
 
     source.write_text(text, encoding="utf-8")
     print(f"Applied Android rotation resize patch to {source}")
+    apply_playback_audio_patch(package)
 
 if __name__ == "__main__":
     main()

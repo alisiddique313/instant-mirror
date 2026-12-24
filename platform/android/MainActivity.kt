@@ -36,6 +36,42 @@ class MainActivity : FlutterActivity() {
         }
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
+            "instant_mirror/playback_audio"
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                "start" -> {
+                    try {
+                        val audioClass = Class.forName(
+                            "com.cloudwebrtc.webrtc.InstantMirrorPlaybackAudio"
+                        )
+                        val supported = audioClass
+                            .getMethod("isSupported")
+                            .invoke(null) as Boolean
+                        audioClass
+                            .getMethod("setEnabled", Boolean::class.javaPrimitiveType)
+                            .invoke(null, supported)
+                        result.success(supported)
+                    } catch (error: Exception) {
+                        result.success(false)
+                    }
+                }
+                "stop" -> {
+                    try {
+                        val audioClass = Class.forName(
+                            "com.cloudwebrtc.webrtc.InstantMirrorPlaybackAudio"
+                        )
+                        audioClass
+                            .getMethod("setEnabled", Boolean::class.javaPrimitiveType)
+                            .invoke(null, false)
+                    } catch (_: Exception) {
+                    }
+                    result.success(true)
+                }
+                else -> result.notImplemented()
+            }
+        }
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
             "instant_mirror/capture_logs"
         ).setMethodCallHandler { call, result ->
             when (call.method) {
