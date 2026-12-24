@@ -4,32 +4,58 @@ on:
   push:
     branches:
       - main
+      - staging
   workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: automatic-release-main
+  group: automatic-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   version:
     runs-on: ubuntu-latest
     outputs:
+      channel: ${{ steps.next-version.outputs.channel }}
       version: ${{ steps.next-version.outputs.version }}
+      app_version: ${{ steps.next-version.outputs.app_version }}
       semver: ${{ steps.next-version.outputs.semver }}
       build_number: ${{ steps.next-version.outputs.build_number }}
+      prerelease: ${{ steps.next-version.outputs.prerelease }}
+      release_name: ${{ steps.next-version.outputs.release_name }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - id: next-version
-        name: Calculate next release version
+        name: Calculate release version
         shell: bash
         run: |
           git fetch --force --tags
+          branch="${GITHUB_REF_NAME}"
           latest_tag="$(git tag --list 'v*' --sort=-version:refname | head -n 1)"
+          pubspec_version="$(awk '/^version:/{print $2}' pubspec.yaml)"
+          pubspec_version="${pubspec_version%%+*}"
+          if [ "$branch" = "staging" ]; then
+            if [ -z "$pubspec_version" ]; then
+              pubspec_version="1.2.3"
+            fi
+            IFS='.' read -r major minor patch <<< "$pubspec_version"
+            build_number=$((major * 1000000 + minor * 1000 + patch))
+            short_sha="${GITHUB_SHA::7}"
+            echo "channel=staging" >> "$GITHUB_OUTPUT"
+            echo "version=staging-${short_sha}" >> "$GITHUB_OUTPUT"
+            echo "app_version=staging-${pubspec_version}" >> "$GITHUB_OUTPUT"
+            echo "semver=$pubspec_version" >> "$GITHUB_OUTPUT"
+            echo "build_number=$build_number" >> "$GITHUB_OUTPUT"
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "release_name=Instant Mirror staging-${pubspec_version}" >> "$GITHUB_OUTPUT"
+            echo "Staging release staging-${pubspec_version} from $GITHUB_SHA"
+            exit 0
+          fi
+
           if [ -z "$latest_tag" ]; then
             next_version="v1.0.0"
           else
@@ -41,9 +67,13 @@ jobs:
           semver="${next_version#v}"
           IFS='.' read -r major minor patch <<< "$semver"
           build_number=$((major * 1000000 + minor * 1000 + patch))
+          echo "channel=release" >> "$GITHUB_OUTPUT"
           echo "version=$next_version" >> "$GITHUB_OUTPUT"
+          echo "app_version=$next_version" >> "$GITHUB_OUTPUT"
           echo "semver=$semver" >> "$GITHUB_OUTPUT"
           echo "build_number=$build_number" >> "$GITHUB_OUTPUT"
+          echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          echo "release_name=Instant Mirror $next_version" >> "$GITHUB_OUTPUT"
           echo "Next release: $next_version (build $build_number)"
 
   android:
@@ -60,8 +90,14 @@ jobs:
       - run: python scripts/patch_flutter_webrtc_android.py
       - run: python scripts/prepare_android.py
       - run: python scripts/prepare_branding.py
-      - name: Build versioned Android APK
-        run: flutter build apk --release --build-name "${{ needs.version.outputs.semver }}" --build-number "${{ needs.version.outputs.build_number }}" --dart-define=APP_CHANNEL=release --dart-define=APP_VERSION="${{ needs.version.outputs.version }}"
+      - name: Build Android APK
+        shell: bash
+        run: |
+          flutter build apk --release \
+            --build-name "${{ needs.version.outputs.semver }}" \
+            --build-number "${{ needs.version.outputs.build_number }}" \
+            --dart-define=APP_CHANNEL="${{ needs.version.outputs.channel }}" \
+            --dart-define=APP_VERSION="${{ needs.version.outputs.app_version }}"
       - name: Prepare Android release asset
         run: cp build/app/outputs/flutter-apk/app-release.apk Instant-Mirror.apk
       - uses: actions/upload-artifact@v4
@@ -82,8 +118,14 @@ jobs:
       - run: flutter create --platforms=android,windows --org com.alisiddique .
       - run: flutter pub get
       - run: python scripts/prepare_branding.py
-      - name: Build versioned Windows app
-        run: flutter build windows --release --build-name "${{ needs.version.outputs.semver }}" --build-number "${{ needs.version.outputs.build_number }}" --dart-define=APP_CHANNEL=release --dart-define=APP_VERSION="${{ needs.version.outputs.version }}"
+      - name: Build Windows app
+        shell: bash
+        run: |
+          flutter build windows --release \
+            --build-name "${{ needs.version.outputs.semver }}" \
+            --build-number "${{ needs.version.outputs.build_number }}" \
+            --dart-define=APP_CHANNEL="${{ needs.version.outputs.channel }}" \
+            --dart-define=APP_VERSION="${{ needs.version.outputs.app_version }}"
       - name: Install Inno Setup
         run: choco install innosetup --no-progress -y
       - name: Build Windows installer
@@ -125,8 +167,10 @@ jobs:
         with:
           tag_name: ${{ needs.version.outputs.version }}
           target_commitish: ${{ github.sha }}
-          name: Instant Mirror ${{ needs.version.outputs.version }}
-          generate_release_notes: true
+          name: ${{ needs.version.outputs.release_name }}
+          prerelease: ${{ needs.version.outputs.prerelease }}
+          generate_release_notes: ${{ needs.version.outputs.channel != 'staging' }}
+          body: ${{ needs.version.outputs.channel == 'staging' && format('Staging build `{0}` from `{1}`. Test this APK and Windows installer before opening the staging to main pull request.', needs.version.outputs.app_version, github.sha) || '' }}
           files: |
             release-assets/Instant-Mirror.apk
             release-assets/Instant-Mirror-Setup.exe
