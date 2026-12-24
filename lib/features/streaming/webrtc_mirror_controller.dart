@@ -17,6 +17,7 @@ class WebRtcMirrorController {
   final ValueNotifier<int> rendererRevision = ValueNotifier<int>(0);
   RTCPeerConnection? _peer;
   MediaStream? _captureStream;
+  MediaStream? _playbackAudioStream;
   MediaStream? _remoteStream;
   StreamSubscription<Map<String, dynamic>>? _subscription;
   bool _remoteDescriptionSet = false;
@@ -45,6 +46,8 @@ class WebRtcMirrorController {
   int _forwardedDiagnosticCount = 0;
   static const MethodChannel _captureLogChannel =
       MethodChannel('instant_mirror/capture_logs');
+  static const MethodChannel _playbackAudioChannel =
+      MethodChannel('instant_mirror/playback_audio');
 
   String get diagnosticLog => _diagnosticEntries.join('\n');
   String? get diagnosticFilePath => _diagnosticFile?.path;
@@ -417,6 +420,13 @@ class WebRtcMirrorController {
       });
     };
     peer.onTrack = (event) {
+      if (event.track.kind == 'audio') {
+        event.track.enabled = true;
+        _logDiagnostic(
+          'Peer: remote audio track received; id=${event.track.id}; enabled=${event.track.enabled}; muted=${event.track.muted}',
+        );
+        return;
+      }
       if (event.track.kind != 'video') {
         return;
       }
@@ -512,10 +522,11 @@ class WebRtcMirrorController {
       await peer.addTrack(track, _captureStream!);
     }
     _logDiagnostic('Capture tracks added to peer');
+    await _tryStartPlaybackAudio(peer);
     await setQuality(quality);
     final offerClock = Stopwatch()..start();
     final offer = await peer.createOffer({
-      'offerToReceiveAudio': false,
+      'offerToReceiveAudio': true,
       'offerToReceiveVideo': false,
     });
     await peer.setLocalDescription(offer);
@@ -639,6 +650,66 @@ class WebRtcMirrorController {
     _logDiagnostic('Flushed $queuedCount queued ICE candidates');
   }
 
+  Future<void> _tryStartPlaybackAudio(RTCPeerConnection peer) async {
+    if (!Platform.isAndroid) {
+      return;
+    }
+    try {
+      final supported =
+          await _playbackAudioChannel.invokeMethod<bool>('start') ?? false;
+      if (!supported) {
+        _logDiagnostic(
+            'Phone playback audio capture is unavailable on this Android version');
+        return;
+      }
+      _playbackAudioStream = await navigator.mediaDevices.getUserMedia({
+        'audio': {
+          'mandatory': <String, dynamic>{},
+          'optional': <Map<String, dynamic>>[
+            {'echoCancellation': false},
+            {'noiseSuppression': false},
+            {'autoGainControl': false},
+            {'googEchoCancellation': false},
+            {'googNoiseSuppression': false},
+          ],
+        },
+        'video': false,
+      });
+      final audioTracks = _playbackAudioStream!.getAudioTracks();
+      if (audioTracks.isEmpty) {
+        _logDiagnostic('Playback audio stream did not include an audio track');
+        await _stopPlaybackAudio();
+        return;
+      }
+      for (final track in audioTracks) {
+        await peer.addTrack(track, _playbackAudioStream!);
+      }
+      _logDiagnostic(
+          'Phone playback audio track added; count=${audioTracks.length}');
+    } catch (error) {
+      _logDiagnostic(
+          'Phone playback audio was not started; video mirroring continues: $error');
+      await _stopPlaybackAudio();
+    }
+  }
+
+  Future<void> _stopPlaybackAudio() async {
+    for (final track
+        in _playbackAudioStream?.getTracks() ?? <MediaStreamTrack>[]) {
+      await track.stop();
+    }
+    await _playbackAudioStream?.dispose();
+    _playbackAudioStream = null;
+    if (!Platform.isAndroid) {
+      return;
+    }
+    try {
+      await _playbackAudioChannel.invokeMethod<void>('stop');
+    } on PlatformException {
+      // Playback capture may already have stopped with the screen session.
+    }
+  }
+
   Future<void> stop() async {
     _logDiagnostic('Stopping mirror session');
     _started = false;
@@ -648,6 +719,7 @@ class WebRtcMirrorController {
     _captureLogTimer = null;
     unawaited(_drainCaptureLogs());
     _remoteVideoTrack = null;
+    await _stopPlaybackAudio();
     for (final track in _captureStream?.getTracks() ?? <MediaStreamTrack>[]) {
       await track.stop();
     }
