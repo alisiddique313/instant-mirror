@@ -70,6 +70,7 @@ jobs:
           cache: true
       - run: flutter create --platforms=android,windows --org com.alisiddique .
       - run: flutter pub get
+      - run: python scripts/patch_flutter_webrtc_windows.py
       - run: python scripts/prepare_branding.py
       - run: flutter analyze --fatal-infos
       - name: Build Windows app

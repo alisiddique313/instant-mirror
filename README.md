@@ -12,7 +12,7 @@ Instant Mirror is a standalone Flutter application for mirroring an Android phon
 - Android remembers the last Windows receiver and attempts to reconnect when it is rediscovered.
 - WebRTC offer/answer and ICE candidate exchange.
 - Android MediaProjection consent flow and foreground capture notification.
-- WebRTC video rendering on Windows.
+- WebRTC video rendering on Windows, with phone media audio played on the PC speakers.
 - Android stream quality presets: Low data, Balanced, and High quality.
 
 ## Connection steps
@@ -35,6 +35,7 @@ For a local Windows build, install Flutter stable and Visual Studio's C++ deskto
 ```powershell
 flutter create --platforms=android,windows --org com.alisiddique .
 flutter pub get
+python scripts/patch_flutter_webrtc_windows.py
 flutter analyze
 flutter test
 flutter build windows --release

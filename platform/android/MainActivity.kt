@@ -67,6 +67,19 @@ class MainActivity : FlutterActivity() {
                     }
                     result.success(true)
                 }
+                "status" -> {
+                    try {
+                        val audioClass = Class.forName(
+                            "com.cloudwebrtc.webrtc.InstantMirrorPlaybackAudio"
+                        )
+                        val status = audioClass
+                            .getMethod("lastStatus")
+                            .invoke(null) as String
+                        result.success(status)
+                    } catch (_: Exception) {
+                        result.success("unavailable")
+                    }
+                }
                 else -> result.notImplemented()
             }
         }
