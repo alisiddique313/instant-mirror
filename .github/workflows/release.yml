@@ -61,7 +61,7 @@ jobs:
       - run: python scripts/prepare_android.py
       - run: python scripts/prepare_branding.py
       - name: Build versioned Android APK
-        run: flutter build apk --release --build-name "${{ needs.version.outputs.semver }}" --build-number "${{ needs.version.outputs.build_number }}"
+        run: flutter build apk --release --build-name "${{ needs.version.outputs.semver }}" --build-number "${{ needs.version.outputs.build_number }}" --dart-define=APP_CHANNEL=release --dart-define=APP_VERSION="${{ needs.version.outputs.version }}"
       - name: Prepare Android release asset
         run: cp build/app/outputs/flutter-apk/app-release.apk Instant-Mirror.apk
       - uses: actions/upload-artifact@v4
@@ -83,7 +83,7 @@ jobs:
       - run: flutter pub get
       - run: python scripts/prepare_branding.py
       - name: Build versioned Windows app
-        run: flutter build windows --release --build-name "${{ needs.version.outputs.semver }}" --build-number "${{ needs.version.outputs.build_number }}"
+        run: flutter build windows --release --build-name "${{ needs.version.outputs.semver }}" --build-number "${{ needs.version.outputs.build_number }}" --dart-define=APP_CHANNEL=release --dart-define=APP_VERSION="${{ needs.version.outputs.version }}"
       - name: Install Inno Setup
         run: choco install innosetup --no-progress -y
       - name: Build Windows installer

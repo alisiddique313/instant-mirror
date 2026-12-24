@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:window_manager/window_manager.dart';
 
+import '../../app_version.dart';
 import '../network/connection_service.dart';
 import '../streaming/webrtc_mirror_controller.dart';
 
@@ -396,10 +397,14 @@ class _HomePageState extends State<HomePage> {
                       const Icon(Icons.screen_share_rounded,
                           size: 18, color: Color(0xFF9B8CFF)),
                       const SizedBox(width: 9),
-                      const Expanded(
-                          child: Text('Instant Mirror',
-                              style: TextStyle(
-                                  fontWeight: FontWeight.w700, fontSize: 13))),
+                      const Text('Instant Mirror',
+                          style: TextStyle(
+                              fontWeight: FontWeight.w700, fontSize: 13)),
+                      const SizedBox(width: 8),
+                      Text(AppVersionLabel.text,
+                          style: const TextStyle(
+                              color: Colors.white54, fontSize: 12)),
+                      const Spacer(),
                       Icon(
                           _running
                               ? Icons.wifi_tethering
@@ -436,8 +441,18 @@ class _HomePageState extends State<HomePage> {
               ),
             )
           : AppBar(
-              title: const Text('Instant Mirror',
-                  style: TextStyle(fontWeight: FontWeight.w700)),
+              title: Row(
+                children: [
+                  const Text('Instant Mirror',
+                      style: TextStyle(fontWeight: FontWeight.w700)),
+                  const SizedBox(width: 8),
+                  Text(AppVersionLabel.text,
+                      style: const TextStyle(
+                          color: Colors.white54,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500)),
+                ],
+              ),
               actions: [
                 IconButton(
                   tooltip: 'Copy diagnostics',
