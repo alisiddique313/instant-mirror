@@ -34,6 +34,7 @@ class WebRtcMirrorController {
   Timer? _videoWatchdog;
   Timer? _captureLogTimer;
   MediaStreamTrack? _remoteVideoTrack;
+  MediaStreamTrack? _remoteAudioTrack;
   bool _videoWatchdogCheckInFlight = false;
   int? _lastDecodedVideoFrames;
   int? _lastEncodedVideoFrames;
@@ -80,7 +81,8 @@ class WebRtcMirrorController {
           event.startsWith('Video watchdog:') ||
           event.contains('rotation') ||
           event.contains('resize') ||
-          event.contains('frame')) {
+          event.contains('frame') ||
+          event.toLowerCase().contains('audio')) {
         _connection.send({
           'type': 'diagnostics',
           'source': 'android',
@@ -143,6 +145,7 @@ class WebRtcMirrorController {
     _logDiagnostic(
       'Renderer initialized; texture=${_renderer.textureId}; renderVideo=${_renderer.renderVideo}',
     );
+    unawaited(_ensureWindowsAudioPlayout());
     _subscription ??= _connection.messages.listen(_handleMessage);
   }
 
@@ -422,9 +425,11 @@ class WebRtcMirrorController {
     peer.onTrack = (event) {
       if (event.track.kind == 'audio') {
         event.track.enabled = true;
+        _remoteAudioTrack = event.track;
         _logDiagnostic(
           'Peer: remote audio track received; id=${event.track.id}; enabled=${event.track.enabled}; muted=${event.track.muted}',
         );
+        unawaited(_ensureWindowsAudioPlayout(track: event.track));
         return;
       }
       if (event.track.kind != 'video') {
@@ -686,10 +691,52 @@ class WebRtcMirrorController {
       }
       _logDiagnostic(
           'Phone playback audio track added; count=${audioTracks.length}');
+      unawaited(_logPlaybackAudioStatus());
     } catch (error) {
       _logDiagnostic(
           'Phone playback audio was not started; video mirroring continues: $error');
       await _stopPlaybackAudio();
+    }
+  }
+
+  Future<void> _ensureWindowsAudioPlayout({MediaStreamTrack? track}) async {
+    if (!Platform.isWindows) {
+      return;
+    }
+    try {
+      final devices = await navigator.mediaDevices.enumerateDevices();
+      final outputs =
+          devices.where((device) => device.kind == 'audiooutput').toList();
+      if (outputs.isEmpty) {
+        _logDiagnostic('Windows audio output devices were not found');
+        return;
+      }
+      final selected = outputs.first;
+      await Helper.selectAudioOutput(selected.deviceId);
+      final audioTrack = track ?? _remoteAudioTrack;
+      if (audioTrack != null) {
+        audioTrack.enabled = true;
+        await Helper.setVolume(1.0, audioTrack);
+      }
+      final label = selected.label.isEmpty ? selected.deviceId : selected.label;
+      _logDiagnostic('Windows audio playout started on $label');
+    } catch (error) {
+      _logDiagnostic('Windows audio playout could not start: $error');
+    }
+  }
+
+  Future<void> _logPlaybackAudioStatus() async {
+    if (!Platform.isAndroid) {
+      return;
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 600));
+    try {
+      final status =
+          await _playbackAudioChannel.invokeMethod<String>('status') ??
+              'unknown';
+      _logDiagnostic('Phone playback audio status: $status');
+    } on PlatformException catch (error) {
+      _logDiagnostic('Phone playback audio status unavailable: $error');
     }
   }
 
@@ -719,6 +766,7 @@ class WebRtcMirrorController {
     _captureLogTimer = null;
     unawaited(_drainCaptureLogs());
     _remoteVideoTrack = null;
+    _remoteAudioTrack = null;
     await _stopPlaybackAudio();
     for (final track in _captureStream?.getTracks() ?? <MediaStreamTrack>[]) {
       await track.stop();
