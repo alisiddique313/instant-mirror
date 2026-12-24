@@ -14,7 +14,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Instant Mirror'), findsOneWidget);
-    expect(find.text('staging-1.2.3'), findsOneWidget);
+    expect(find.text('staging-1.2.5'), findsOneWidget);
     expect(find.text('Ready. Start the receiver or search for a PC.'),
         findsOneWidget);
   });

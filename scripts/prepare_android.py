@@ -17,6 +17,7 @@ permissions = [
     "android.permission.WAKE_LOCK",
     "android.permission.FOREGROUND_SERVICE",
     "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION",
+    "android.permission.FOREGROUND_SERVICE_MICROPHONE",
     "android.permission.POST_NOTIFICATIONS",
     "android.permission.RECORD_AUDIO",
 ]
@@ -38,9 +39,14 @@ if "android:usesCleartextTraffic" not in text:
 service_declaration = (
     '        <service android:name=".ScreenCaptureService" '
     'android:exported="false" '
-    'android:foregroundServiceType="mediaProjection" />'
+    'android:foregroundServiceType="mediaProjection|microphone" />'
 )
-if "ScreenCaptureService" not in text:
+service_pattern = re.compile(
+    r'<service\b(?=[^>]*android:name="[^"]*ScreenCaptureService")[^>]*/>'
+)
+if service_pattern.search(text):
+    text = service_pattern.sub(service_declaration.strip(), text, count=1)
+else:
     text = text.replace("</application>", f"{service_declaration}\n    </application>")
 
 # Keep the Flutter activity alive during display rotation. Recreating the
