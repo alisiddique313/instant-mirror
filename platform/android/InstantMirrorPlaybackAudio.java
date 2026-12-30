@@ -33,6 +33,9 @@ public final class InstantMirrorPlaybackAudio {
     private static int captureChannelCount;
     private static byte[] captureScratch = new byte[0];
     private static boolean loggedStartFailure;
+    private static volatile String lastStatus = "idle";
+    private static volatile int lastPeak;
+    private static volatile long capturedBytes;
 
     private InstantMirrorPlaybackAudio() {}
 
@@ -44,7 +47,15 @@ public final class InstantMirrorPlaybackAudio {
         ENABLED.set(enabled);
         if (!enabled) {
             stopCapture();
+            lastStatus = "stopped";
+            return;
         }
+        lastStatus = "enabled";
+        ensureCapture(48000, 2);
+    }
+
+    public static String lastStatus() {
+        return lastStatus + "; peak=" + lastPeak + "; capturedBytes=" + capturedBytes;
     }
 
     public static JavaAudioDeviceModule.AudioBufferCallback audioBufferCallback() {
@@ -157,6 +168,7 @@ public final class InstantMirrorPlaybackAudio {
                 captureThread = new Thread(InstantMirrorPlaybackAudio::captureLoop, "InstantMirrorPlaybackAudio");
                 captureThread.start();
             }
+            lastStatus = "capturing " + sampleRate + " Hz, channels=" + channelCount;
             Log.i(TAG, "Playback audio capture started at " + sampleRate + " Hz, channels=" + channelCount);
         } catch (Exception error) {
             logStartFailure("Playback audio capture could not start: " + error);
@@ -185,8 +197,25 @@ public final class InstantMirrorPlaybackAudio {
             if (bytesRead <= 0) {
                 continue;
             }
+            capturedBytes += bytesRead;
+            updatePeak(scratch, bytesRead);
             writeRing(scratch, bytesRead);
         }
+    }
+
+    private static void updatePeak(byte[] data, int length) {
+        int peak = lastPeak;
+        for (int i = 0; i + 1 < length; i += 2) {
+            int sample = (data[i] & 0xff) | (data[i + 1] << 8);
+            if (sample > 32767) {
+                sample -= 65536;
+            }
+            int abs = Math.abs(sample);
+            if (abs > peak) {
+                peak = abs;
+            }
+        }
+        lastPeak = peak;
     }
 
     private static void writeRing(byte[] data, int length) {
@@ -225,6 +254,8 @@ public final class InstantMirrorPlaybackAudio {
         final AudioRecord activeRecorder;
         synchronized (LOCK) {
             capturing = false;
+            lastPeak = 0;
+            capturedBytes = 0;
             thread = captureThread;
             captureThread = null;
             activeRecorder = recorder;
@@ -250,6 +281,7 @@ public final class InstantMirrorPlaybackAudio {
     }
 
     private static void logStartFailure(String message) {
+        lastStatus = message;
         if (!loggedStartFailure) {
             loggedStartFailure = true;
             Log.w(TAG, message);

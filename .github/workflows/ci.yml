@@ -47,7 +47,7 @@ jobs:
         shell: bash
         run: |
           if [ "${{ github.base_ref || github.ref_name }}" = "staging" ]; then
-            flutter build apk --release --dart-define=APP_CHANNEL=staging
+            flutter build apk --release --dart-define=APP_CHANNEL=staging --dart-define=APP_VERSION=staging-1.2.5
           else
             latest_tag="$(git fetch --tags --force >/dev/null 2>&1; git tag --list 'v*' --sort=-version:refname | head -n 1)"
             flutter build apk --release --dart-define=APP_CHANNEL=release --dart-define=APP_VERSION="${latest_tag:-v1.0.0}"
@@ -70,13 +70,14 @@ jobs:
           cache: true
       - run: flutter create --platforms=android,windows --org com.alisiddique .
       - run: flutter pub get
+      - run: python scripts/patch_flutter_webrtc_windows.py
       - run: python scripts/prepare_branding.py
       - run: flutter analyze --fatal-infos
       - name: Build Windows app
         shell: bash
         run: |
           if [ "${{ github.base_ref || github.ref_name }}" = "staging" ]; then
-            flutter build windows --release --dart-define=APP_CHANNEL=staging
+            flutter build windows --release --dart-define=APP_CHANNEL=staging --dart-define=APP_VERSION=staging-1.2.5
           else
             latest_tag="$(git fetch --tags --force >/dev/null 2>&1; git tag --list 'v*' --sort=-version:refname | head -n 1)"
             flutter build windows --release --dart-define=APP_CHANNEL=release --dart-define=APP_VERSION="${latest_tag:-v1.0.0}"

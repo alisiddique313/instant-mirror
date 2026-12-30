@@ -34,6 +34,7 @@ class WebRtcMirrorController {
   Timer? _videoWatchdog;
   Timer? _captureLogTimer;
   MediaStreamTrack? _remoteVideoTrack;
+  MediaStreamTrack? _remoteAudioTrack;
   bool _videoWatchdogCheckInFlight = false;
   int? _lastDecodedVideoFrames;
   int? _lastEncodedVideoFrames;
@@ -43,11 +44,17 @@ class WebRtcMirrorController {
   DateTime? _lastEncodedFrameAt;
   DateTime? _lastRendererEventAt;
   File? _diagnosticFile;
+  File? _audioDiagnosticFile;
+  final List<String> _audioDiagnosticEntries = [];
   int _forwardedDiagnosticCount = 0;
-  static const MethodChannel _captureLogChannel =
-      MethodChannel('instant_mirror/capture_logs');
-  static const MethodChannel _playbackAudioChannel =
-      MethodChannel('instant_mirror/playback_audio');
+  bool _windowsAudioPrimed = false;
+  int _audioStatusLogCount = 0;
+  static const MethodChannel _captureLogChannel = MethodChannel(
+    'instant_mirror/capture_logs',
+  );
+  static const MethodChannel _playbackAudioChannel = MethodChannel(
+    'instant_mirror/playback_audio',
+  );
 
   String get diagnosticLog => _diagnosticEntries.join('\n');
   String? get diagnosticFilePath => _diagnosticFile?.path;
@@ -68,11 +75,22 @@ class WebRtcMirrorController {
     final prefix = elapsed == null ? '' : '+${elapsed}ms ';
     final message = '${DateTime.now().toIso8601String()} $prefix$event';
     _diagnosticEntries.add(message);
-    if (_diagnosticEntries.length > 400) {
-      _diagnosticEntries.removeRange(0, _diagnosticEntries.length - 400);
+    if (_diagnosticEntries.length > 1200) {
+      _diagnosticEntries.removeRange(0, _diagnosticEntries.length - 1200);
     }
     developer.log(message, name: 'InstantMirror.Diagnostics');
     unawaited(_persistDiagnostics());
+    if (event.toLowerCase().contains('audio') ||
+        event.toLowerCase().contains('playout')) {
+      _audioDiagnosticEntries.add(message);
+      if (_audioDiagnosticEntries.length > 200) {
+        _audioDiagnosticEntries.removeRange(
+          0,
+          _audioDiagnosticEntries.length - 200,
+        );
+      }
+      unawaited(_persistAudioDiagnostics());
+    }
     if (forwardToPeer && Platform.isAndroid) {
       _forwardedDiagnosticCount++;
       if (_forwardedDiagnosticCount <= 80 ||
@@ -80,7 +98,8 @@ class WebRtcMirrorController {
           event.startsWith('Video watchdog:') ||
           event.contains('rotation') ||
           event.contains('resize') ||
-          event.contains('frame')) {
+          event.contains('frame') ||
+          event.toLowerCase().contains('audio')) {
         _connection.send({
           'type': 'diagnostics',
           'source': 'android',
@@ -102,6 +121,18 @@ class WebRtcMirrorController {
     }
   }
 
+  Future<void> _persistAudioDiagnostics() async {
+    final file = _audioDiagnosticFile;
+    if (file == null) {
+      return;
+    }
+    try {
+      await file.writeAsString(_audioDiagnosticEntries.join('\n'), flush: true);
+    } on Object {
+      // Audio diagnostics must never interrupt an active mirroring session.
+    }
+  }
+
   Future<void> _prepareDiagnosticFile() async {
     try {
       final Directory directory;
@@ -110,17 +141,21 @@ class WebRtcMirrorController {
         if (appData == null || appData.isEmpty) {
           return;
         }
-        directory = Directory(
-          '$appData\\com.alisiddique\\instant_mirror',
-        );
+        directory = Directory('$appData\\com.alisiddique\\instant_mirror');
       } else {
         directory = Directory('${Directory.systemTemp.path}/instant_mirror');
       }
       await directory.create(recursive: true);
       _diagnosticFile = File(
-          '${directory.path}${Platform.pathSeparator}mirror-diagnostics.log');
-      _logDiagnostic('Diagnostic log file: ${_diagnosticFile!.path}',
-          forwardToPeer: false);
+        '${directory.path}${Platform.pathSeparator}mirror-diagnostics.log',
+      );
+      _audioDiagnosticFile = File(
+        '${directory.path}${Platform.pathSeparator}mirror-audio-diagnostics.log',
+      );
+      _logDiagnostic(
+        'Diagnostic log file: ${_diagnosticFile!.path}',
+        forwardToPeer: false,
+      );
     } on Object catch (error) {
       developer.log(
         'Could not prepare diagnostic log file: $error',
@@ -143,6 +178,7 @@ class WebRtcMirrorController {
     _logDiagnostic(
       'Renderer initialized; texture=${_renderer.textureId}; renderVideo=${_renderer.renderVideo}',
     );
+    unawaited(_ensureWindowsAudioPlayout());
     _subscription ??= _connection.messages.listen(_handleMessage);
   }
 
@@ -190,8 +226,9 @@ class WebRtcMirrorController {
         stream = await createLocalMediaStream('instant-mirror-remote');
         _remoteStream = stream;
       }
-      final alreadyAttached =
-          stream.getTracks().any((existing) => existing.id == track.id);
+      final alreadyAttached = stream.getTracks().any(
+            (existing) => existing.id == track.id,
+          );
       if (!alreadyAttached) {
         await stream.addTrack(track);
       }
@@ -245,8 +282,9 @@ class WebRtcMirrorController {
       return;
     }
     try {
-      final logs =
-          await _captureLogChannel.invokeMethod<List<dynamic>>('drain');
+      final logs = await _captureLogChannel.invokeMethod<List<dynamic>>(
+        'drain',
+      );
       if (logs == null || logs.isEmpty) {
         return;
       }
@@ -272,9 +310,41 @@ class WebRtcMirrorController {
       int? sentBytes;
       int? frameWidth;
       int? frameHeight;
+      int? audioBytesSent;
+      int? audioBytesReceived;
+      int? audioPacketsSent;
+      int? audioPacketsReceived;
+      double? audioLevel;
       for (final report in reports) {
         final values = report.values;
         final mediaKind = values['kind'] ?? values['mediaType'];
+        if (mediaKind == 'audio') {
+          if (report.type == 'inbound-rtp' || report.type == 'outbound-rtp') {
+            final bytesSent = values['bytesSent'];
+            final bytesReceived = values['bytesReceived'];
+            final packetsSent = values['packetsSent'];
+            final packetsReceived = values['packetsReceived'];
+            final level = values['audioLevel'];
+            if (bytesSent is num) {
+              audioBytesSent = (audioBytesSent ?? 0) + bytesSent.toInt();
+            }
+            if (bytesReceived is num) {
+              audioBytesReceived =
+                  (audioBytesReceived ?? 0) + bytesReceived.toInt();
+            }
+            if (packetsSent is num) {
+              audioPacketsSent = (audioPacketsSent ?? 0) + packetsSent.toInt();
+            }
+            if (packetsReceived is num) {
+              audioPacketsReceived =
+                  (audioPacketsReceived ?? 0) + packetsReceived.toInt();
+            }
+            if (level is num) {
+              audioLevel = level.toDouble();
+            }
+          }
+          continue;
+        }
         if (mediaKind != null && mediaKind != 'video') {
           continue;
         }
@@ -338,6 +408,15 @@ class WebRtcMirrorController {
       _logDiagnostic(
         'Video pipeline: encoded=${encodedFrames ?? 'n/a'}; decoded=${decodedFrames ?? 'n/a'}; received=${receivedFrames ?? 'n/a'}; bytesSent=${sentBytes ?? 'n/a'}; bytesReceived=${receivedBytes ?? 'n/a'}; frame=${pipelineWidth}x$pipelineHeight; renderer=${renderer.videoWidth}x${renderer.videoHeight}; rotation=${renderer.value.rotation}; widget=${_videoViewWidth ?? 0}x${_videoViewHeight ?? 0}; captureEnabled=${captureTrack?.enabled}; remoteEnabled=${remoteTrack?.enabled}; remoteMuted=${remoteTrack?.muted}; texture=${renderer.textureId}; renderVideo=${renderer.renderVideo}; lastRendererEvent=${lastRendererEvent?.toIso8601String() ?? 'none'}',
       );
+      _logDiagnostic(
+        'Audio pipeline: bytesSent=${audioBytesSent ?? 'n/a'}; bytesReceived=${audioBytesReceived ?? 'n/a'}; packetsSent=${audioPacketsSent ?? 'n/a'}; packetsReceived=${audioPacketsReceived ?? 'n/a'}; audioLevel=${audioLevel ?? 'n/a'}; remoteEnabled=${_remoteAudioTrack?.enabled}; remoteMuted=${_remoteAudioTrack?.muted}',
+      );
+      if (Platform.isAndroid) {
+        _audioStatusLogCount++;
+        if (_audioStatusLogCount == 1 || _audioStatusLogCount % 5 == 0) {
+          unawaited(_logPlaybackAudioStatus(delay: Duration.zero));
+        }
+      }
 
       if (Platform.isAndroid) {
         if (encodedFrames == null) {
@@ -352,8 +431,9 @@ class WebRtcMirrorController {
           _lastEncodedFrameAt = DateTime.now();
           return;
         }
-        final stalledFor =
-            DateTime.now().difference(_lastEncodedFrameAt ?? DateTime.now());
+        final stalledFor = DateTime.now().difference(
+          _lastEncodedFrameAt ?? DateTime.now(),
+        );
         _logDiagnostic(
           'Video watchdog: Android encoded frames stalled at $encodedFrames for ${stalledFor.inSeconds}s; capture likely stopped producing frames after rotation',
         );
@@ -362,7 +442,8 @@ class WebRtcMirrorController {
 
       if (decodedFrames == null) {
         _logDiagnostic(
-            'Video watchdog: inbound video frame counters unavailable; renderer health cannot be confirmed');
+          'Video watchdog: inbound video frame counters unavailable; renderer health cannot be confirmed',
+        );
         return;
       }
       final previousFrames = _lastDecodedVideoFrames;
@@ -373,17 +454,20 @@ class WebRtcMirrorController {
         _lastDecodedVideoFrames = decodedFrames;
         _lastDecodedFrameAt = DateTime.now();
         _logDiagnostic(
-            'Video watchdog: decoded frames progressing; total=$decodedFrames; delta=$delta; framesReceived=${receivedFrames ?? 0}; bytesReceived=${receivedBytes ?? 0}');
+          'Video watchdog: decoded frames progressing; total=$decodedFrames; delta=$delta; framesReceived=${receivedFrames ?? 0}; bytesReceived=${receivedBytes ?? 0}',
+        );
         return;
       }
 
       final lastProgress = _lastDecodedFrameAt ?? DateTime.now();
       final stalledFor = DateTime.now().difference(lastProgress);
       _logDiagnostic(
-          'Video watchdog: decoded frame counter stalled at $decodedFrames for ${stalledFor.inSeconds}s; framesReceived=${receivedFrames ?? 0}; bytesReceived=${receivedBytes ?? 0}');
+        'Video watchdog: decoded frame counter stalled at $decodedFrames for ${stalledFor.inSeconds}s; framesReceived=${receivedFrames ?? 0}; bytesReceived=${receivedBytes ?? 0}',
+      );
       if (stalledFor >= const Duration(seconds: 8)) {
         _logDiagnostic(
-            'Video watchdog: inbound video is not decoding; keeping the renderer and peer connection intact. Check Android capture/frame delivery before attempting receiver recovery');
+          'Video watchdog: inbound video is not decoding; keeping the renderer and peer connection intact. Check Android capture/frame delivery before attempting receiver recovery',
+        );
       }
     } catch (error, stackTrace) {
       developer.log(
@@ -422,9 +506,11 @@ class WebRtcMirrorController {
     peer.onTrack = (event) {
       if (event.track.kind == 'audio') {
         event.track.enabled = true;
+        _remoteAudioTrack = event.track;
         _logDiagnostic(
           'Peer: remote audio track received; id=${event.track.id}; enabled=${event.track.enabled}; muted=${event.track.muted}',
         );
+        unawaited(_primeWindowsAudioPlayout(track: event.track));
         return;
       }
       if (event.track.kind != 'video') {
@@ -451,7 +537,8 @@ class WebRtcMirrorController {
         _videoWatchdog?.cancel();
         _videoWatchdog = null;
         _logDiagnostic(
-            'Video watchdog stopped because peer is no longer connected');
+          'Video watchdog stopped because peer is no longer connected',
+        );
       }
     };
     _peer = peer;
@@ -462,13 +549,15 @@ class WebRtcMirrorController {
     final inFlight = _screenShareStartFuture;
     if (inFlight != null) {
       _logDiagnostic(
-          'Duplicate screen-share request ignored; startup is already in progress');
+        'Duplicate screen-share request ignored; startup is already in progress',
+      );
       return inFlight;
     }
     final existingStream = _captureStream;
     if (existingStream != null && existingStream.getVideoTracks().isNotEmpty) {
       _logDiagnostic(
-          'Duplicate screen-share request ignored; capture is already active');
+        'Duplicate screen-share request ignored; capture is already active',
+      );
       return Future<void>.value();
     }
 
@@ -493,12 +582,14 @@ class WebRtcMirrorController {
         throw StateError('Android screen-capture permission was not granted.');
       }
       _logDiagnostic(
-          'MediaProjection permission completed in ${permissionClock.elapsedMilliseconds}ms');
+        'MediaProjection permission completed in ${permissionClock.elapsedMilliseconds}ms',
+      );
       final serviceClock = Stopwatch()..start();
       await const MethodChannel('instant_mirror/screen_capture')
           .invokeMethod<void>('start');
       _logDiagnostic(
-          'Foreground capture service started in ${serviceClock.elapsedMilliseconds}ms');
+        'Foreground capture service started in ${serviceClock.elapsedMilliseconds}ms',
+      );
       _startCaptureLogForwarding();
     }
     final peerClock = Stopwatch()..start();
@@ -517,7 +608,8 @@ class WebRtcMirrorController {
       'audio': false,
     });
     _logDiagnostic(
-        'getDisplayMedia completed in ${captureClock.elapsedMilliseconds}ms; tracks=${_captureStream!.getTracks().length}');
+      'getDisplayMedia completed in ${captureClock.elapsedMilliseconds}ms; tracks=${_captureStream!.getTracks().length}',
+    );
     for (final track in _captureStream!.getTracks()) {
       await peer.addTrack(track, _captureStream!);
     }
@@ -531,7 +623,8 @@ class WebRtcMirrorController {
     });
     await peer.setLocalDescription(offer);
     _logDiagnostic(
-        'Offer created and local description set in ${offerClock.elapsedMilliseconds}ms');
+      'Offer created and local description set in ${offerClock.elapsedMilliseconds}ms',
+    );
     _connection.send({
       'type': 'offer',
       'sdp': offer.sdp,
@@ -548,7 +641,8 @@ class WebRtcMirrorController {
 
     final senders = await peer.getSenders();
     _logDiagnostic(
-        'Applying stream quality: $quality; sender count=${senders.length}');
+      'Applying stream quality: $quality; sender count=${senders.length}',
+    );
     for (final sender in senders) {
       if (sender.track?.kind != 'video') {
         continue;
@@ -596,6 +690,7 @@ class WebRtcMirrorController {
     _logDiagnostic('Signaling message received: $type');
     if (type == 'offer') {
       final peer = await _createPeer();
+      unawaited(_primeWindowsAudioPlayout());
       await peer.setRemoteDescription(
         RTCSessionDescription(
           message['sdp'] as String?,
@@ -659,7 +754,8 @@ class WebRtcMirrorController {
           await _playbackAudioChannel.invokeMethod<bool>('start') ?? false;
       if (!supported) {
         _logDiagnostic(
-            'Phone playback audio capture is unavailable on this Android version');
+          'Phone playback audio capture is unavailable on this Android version',
+        );
         return;
       }
       _playbackAudioStream = await navigator.mediaDevices.getUserMedia({
@@ -685,11 +781,88 @@ class WebRtcMirrorController {
         await peer.addTrack(track, _playbackAudioStream!);
       }
       _logDiagnostic(
-          'Phone playback audio track added; count=${audioTracks.length}');
+        'Phone playback audio track added; count=${audioTracks.length}',
+      );
+      unawaited(_logPlaybackAudioStatus());
     } catch (error) {
       _logDiagnostic(
-          'Phone playback audio was not started; video mirroring continues: $error');
+        'Phone playback audio was not started; video mirroring continues: $error',
+      );
       await _stopPlaybackAudio();
+    }
+  }
+
+  Future<void> _primeWindowsAudioPlayout({MediaStreamTrack? track}) async {
+    if (!Platform.isWindows) {
+      return;
+    }
+    await _ensureWindowsAudioPlayout(track: track);
+    if (_windowsAudioPrimed) {
+      return;
+    }
+    try {
+      // flutter_webrtc Windows can report zero audio devices until a local
+      // audio session starts. Open and immediately release a silent local
+      // capture so the speaker path is initialized for remote phone audio.
+      final primeStream = await navigator.mediaDevices.getUserMedia({
+        'audio': true,
+        'video': false,
+      });
+      for (final localTrack in primeStream.getTracks()) {
+        await localTrack.stop();
+      }
+      await primeStream.dispose();
+      _windowsAudioPrimed = true;
+      _logDiagnostic('Windows audio playout primed with a local audio session');
+      await _ensureWindowsAudioPlayout(track: track ?? _remoteAudioTrack);
+    } catch (error) {
+      _logDiagnostic('Windows audio playout prime failed: $error');
+    }
+  }
+
+  Future<void> _ensureWindowsAudioPlayout({MediaStreamTrack? track}) async {
+    if (!Platform.isWindows) {
+      return;
+    }
+    try {
+      final devices = await navigator.mediaDevices.enumerateDevices();
+      final outputs =
+          devices.where((device) => device.kind == 'audiooutput').toList();
+      if (outputs.isEmpty) {
+        _logDiagnostic('Windows audio output devices were not found');
+      } else {
+        final selected = outputs.first;
+        await Helper.selectAudioOutput(selected.deviceId);
+        final label =
+            selected.label.isEmpty ? selected.deviceId : selected.label;
+        _logDiagnostic('Windows audio playout started on $label');
+      }
+      final audioTrack = track ?? _remoteAudioTrack;
+      if (audioTrack != null) {
+        audioTrack.enabled = true;
+        await Helper.setVolume(1.0, audioTrack);
+      }
+    } catch (error) {
+      _logDiagnostic('Windows audio playout could not start: $error');
+    }
+  }
+
+  Future<void> _logPlaybackAudioStatus({
+    Duration delay = const Duration(milliseconds: 600),
+  }) async {
+    if (!Platform.isAndroid) {
+      return;
+    }
+    if (delay > Duration.zero) {
+      await Future<void>.delayed(delay);
+    }
+    try {
+      final status =
+          await _playbackAudioChannel.invokeMethod<String>('status') ??
+              'unknown';
+      _logDiagnostic('Phone playback audio status: $status');
+    } on PlatformException catch (error) {
+      _logDiagnostic('Phone playback audio status unavailable: $error');
     }
   }
 
@@ -719,6 +892,8 @@ class WebRtcMirrorController {
     _captureLogTimer = null;
     unawaited(_drainCaptureLogs());
     _remoteVideoTrack = null;
+    _remoteAudioTrack = null;
+    _audioStatusLogCount = 0;
     await _stopPlaybackAudio();
     for (final track in _captureStream?.getTracks() ?? <MediaStreamTrack>[]) {
       await track.stop();
